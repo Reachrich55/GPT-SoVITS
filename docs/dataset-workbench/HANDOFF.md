@@ -1,0 +1,38 @@
+# 训练集工作台 | 接手说明
+
+**状态：方案已整理，工作台尚未实现。** 这是一次本地 Git 交接。源码基线为 `6d51ffc`，本地分支为 `feature/dataset-workbench`。交接文档尚未发布，单独克隆公开仓库的 `main` 不会得到本次提交。
+
+目的：从有权使用的视频或录音生成可人工复核、按采样点切割的 GPT-SoVITS 训练集。保留原部署，不升级、不迁移其运行环境。当前任务只做交接准备；接手后先做只读检查，等用户确认再实现。
+
+## 先确认移交成功
+
+1. 两端将同一个 Fork 的仓库根目录分别保存为 Codex 项目。不要选旧整合包、仓库的父目录或内部的 `GPT_SoVITS` 子目录。
+2. 从源端**新版 Git 项目内的对话**发起 Hand off。选择目标主机，确认分支与当前本地提交；如果目标有改动，先停下核对，不重置、不强推。
+3. 目标可能是另一个工作树。执行以下只读检查，用源端提供的提交号核对历史、文件和工作区状态。若目标 HEAD 不同，确认文档提交是否在其历史中，不能只凭目录名认定成功。
+
+```powershell
+hostname
+git rev-parse --show-toplevel
+git remote get-url origin
+git status --short --branch
+git log -1 --format="%h %s"
+git log -1 --format="%h %s" -- docs/dataset-workbench/HANDOFF.md
+git ls-files -- AGENTS.md docs/dataset-workbench
+```
+
+预期：`origin` 为用户的 GPT-SoVITS Fork；文档清单为根目录的 `AGENTS.md` 和本目录五个 Markdown 文件。若只有上游基线、文件不齐或仓库不匹配，先报告差异，勿直接在 `main` 重建或覆盖文件。不要用推送公开仓库的方式补救。
+
+## 接手后的第一条指令
+
+> 只读检查新版工作区，先读 AGENTS.md 和 docs/dataset-workbench/HANDOFF.md。报告主机名、仓库根目录、分支、文档提交、设备和可用依赖。按 MODELS.md 区分已验证、缺失和未测试。列出可直接做的第一项及阻塞项，先不要改文件、装依赖、下载权重、启动 WebUI、训练或推送。不要操作 20250604 部署。
+
+## 环境与进度
+
+- [PLAN.md](PLAN.md)：五模块流程、用户审核与交付边界。
+- [ARCHITECTURE.md](ARCHITECTURE.md)：样本坐标、工程格式、输出契约和测试样例。
+- [MODELS.md](MODELS.md)：本地可复用能力、可选权重与降级策略。
+- [TASKS.md](TASKS.md)：分期任务、验收数据和接手记录模板。
+
+源端在旧包上用自带样例跑过媒体读取、HP2、去混响、切片和中文识别；这不是对新版或目标机的验证。新版只核对过源码。Git 不负责分发运行时、GPU 驱动、模型、私有语料或缓存。目标机请单独检查可用磁盘、显卡与显存、Git、Python、FFmpeg、FFprobe、独立环境及权重。严禁为了探测而启动旧包。
+
+经用户确认开始开发后，优先完成 [T1](TASKS.md#t1) 的无模型闭环；有额外依赖的功能不要阻塞它。
