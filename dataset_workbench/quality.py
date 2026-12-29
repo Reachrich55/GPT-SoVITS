@@ -1,0 +1,140 @@
+"""Sample-based, model-free checks for a 32 kHz PCM16 master."""
+
+import math
+
+import numpy as np
+
+from .export import RATE, field_errors
+
+DEFAULT_THRESHOLDS = {
+    "low_dbfs": -45.0,
+    "min_ms": 300,
+    "max_ms": 15_000,
+    "clip_samples": 1,
+    "edge_silence_ms": 700,
+}
+_SAMPLES_PER_MS = RATE // 1000
+
+
+def _flag(segment, kind, reason, value, threshold, interval=None):
+    start, end = interval or (segment["start"], segment["end"])
+    segment["flags"].append(
+        {"type": kind, "reason": reason, "value": value, "threshold": threshold, "start": start, "end": end}
+    )
+
+
+def _check_audio(segment, samples, limits):
+    start, end = segment["start"], segment["end"]
+    peak = clipped = 0
+    energy = 0.0
+    first, last = end, start
+    # Bound scratch memory even when a long unannotated track is a single segment.
+    chunk = 512 * 1024
+    for pos in range(start, end, chunk):
+        block = samples[pos : min(pos + chunk, end)]
+        lo, hi = int(block.min()), int(block.max())
+        if lo == hi == 0:
+            continue
+        peak = max(peak, -lo, hi)  # negate after widening: abs(int16(-32768)) overflows
+        if lo == -32768:
+            clipped += int(np.count_nonzero(block == -32768))
+        if hi == 32767:
+            clipped += int(np.count_nonzero(block == 32767))
+        energy += float(np.square(block, dtype=np.float64).sum())
+        if first == end:
+            first = pos + int(np.argmax(block != 0))
+        last = pos + len(block) - int(np.argmax(block[::-1] != 0))
+
+    db = 10 * math.log10(energy / ((end - start) * 32768**2)) if peak else None
+    segment["metrics"] = {"rms_dbfs": db, "peak": peak, "clipped_samples": clipped}
+    if not peak:
+        _flag(segment, "silence", f"全段静音，{end - start} 个采样点均为 0", 0, 0)
+        return
+    low = limits["low_dbfs"]
+    if db < low:
+        _flag(segment, "low_level", f"极低电平，RMS 为 {db:.2f} dBFS，低于 {low:g} dBFS", db, low)
+    count = limits["clip_samples"]
+    if clipped >= count:
+        _flag(segment, "clipping", f"疑似削波，{clipped} 个采样点达到 PCM16 满幅，阈值 {count} 点", clipped, count)
+    limit = limits["edge_silence_ms"]
+    for label, a, b in (("句首", start, first), ("句尾", last, end)):
+        ms = (b - a) / _SAMPLES_PER_MS
+        if ms >= limit:
+            _flag(segment, "edge_silence", f"{label}连续静音 {ms:g} ms，阈值 {limit:g} ms", ms, limit, (a, b))
+
+
+def _check_overlaps(segments):
+    """Intersect each sentence with the union of timeline ranges covered at least twice."""
+    ordered = sorted(segments, key=lambda s: s["start"])
+    runs = []
+    furthest = 0
+    for segment in ordered:
+        start, end = segment["start"], segment["end"]
+        if start < furthest:
+            stop = min(end, furthest)
+            if runs and start <= runs[-1][1]:
+                runs[-1] = runs[-1][0], max(runs[-1][1], stop)
+            else:
+                runs.append((start, stop))
+        furthest = max(furthest, end)
+
+    # A single shared run suffices even if many subtitles have identical timestamps.
+    cursor = 0
+    for segment in ordered:
+        start, end = segment["start"], segment["end"]
+        while cursor < len(runs) and runs[cursor][1] <= start:
+            cursor += 1
+        i = cursor
+        while i < len(runs) and runs[i][0] < end:
+            a, b = max(start, runs[i][0]), min(end, runs[i][1])
+            reason = f"时间轴与其他句子重叠 {b - a} 帧，区间 [{a}, {b})"
+            _flag(segment, "overlap", reason, b - a, 0, (a, b))
+            i += 1
+
+
+def analyze(project: dict, samples: np.ndarray) -> None:
+    """Refresh flags and metrics in place. Preserve manual decisions, source data and order."""
+    if samples.ndim != 1 or samples.dtype != np.int16:
+        raise ValueError("质检需要单声道 PCM16 母带")
+    limits = {**DEFAULT_THRESHOLDS, **project.get("thresholds", {})}
+    if (
+        any(type(v) not in (int, float) or not math.isfinite(v) for v in limits.values())
+        or not 0 <= limits["min_ms"] < limits["max_ms"]
+        or limits["edge_silence_ms"] <= 0
+        or limits["low_dbfs"] > 0
+        or type(limits["clip_samples"]) is not int
+        or limits["clip_samples"] < 1
+    ):
+        raise ValueError("质检阈值无效，请检查时长范围、静音长度、低电平和满幅样本数")
+
+    valid = []
+    for segment in project["segments"]:
+        segment["flags"] = []
+        segment["metrics"] = {}
+        start, end = segment["start"], segment["end"]
+        text = segment.get("text")
+        for field, error in field_errors(segment).items():
+            if field == "text" and (not isinstance(text, str) or not text.strip()):
+                reason = "翻译仅供参考，请录入原语台词" if segment.get("reference_only") else "训练文本为空，请录入台词"
+                _flag(segment, "empty_text", reason, 0, 1)
+            else:
+                _flag(segment, "invalid_field", error, field, "有效的训练清单字段")
+
+        if segment.get("clamped"):
+            original = segment.get("original_samples")
+            source = f"原始区间 [{original[0]}, {original[1]})" if original else "原始区间"
+            reason = f"{source} 越界，当前区间为 [{start}, {end})，请核对切点"
+            _flag(segment, "clamped", reason, original, [0, len(samples)])
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(samples):
+            reason = f"非法时长或越界，[{start}, {end}) 必须满足 0 ≤ 起点 < 终点 ≤ {len(samples)}，单位为整帧"
+            _flag(segment, "invalid_duration", reason, [start, end], [0, len(samples)])
+            continue
+        valid.append(segment)
+        ms = (end - start) / _SAMPLES_PER_MS
+        low, high = limits["min_ms"], limits["max_ms"]
+        if ms < low:
+            _flag(segment, "short", f"时长 {ms:g} ms，短于 {low:g} ms", ms, low)
+        if ms > high:
+            _flag(segment, "long", f"时长 {ms:g} ms，长于 {high:g} ms", ms, high)
+        _check_audio(segment, samples, limits)
+    _check_overlaps(valid)

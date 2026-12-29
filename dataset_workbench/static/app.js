@@ -1,0 +1,746 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const rate = 32000;
+const lang = { ZH: "普通话", JA: "日语", EN: "英语", KO: "韩语", YUE: "粤语" };
+const states = { pending: "待复核", keep: "保留", exclude: "排除" };
+const labels = {
+  silence: "静音",
+  low_level: "低电平",
+  clipping: "削波",
+  empty_text: "空文本",
+  invalid_duration: "非法时长",
+  overlap: "区间重叠",
+  clamped: "越界",
+  invalid_field: "字段异常",
+  short: "过短",
+  long: "过长",
+  edge_silence: "首尾静音",
+};
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+const two = (n) => String(n).padStart(2, "0");
+function clock(sample) {
+  const ms = Math.round(sample / 32);
+  return (
+    two(Math.floor(ms / 60000)) + ":" + two(Math.floor(ms / 1000) % 60) + "." + String(ms % 1000).padStart(3, "0")
+  );
+}
+let project,
+  selected,
+  cursor,
+  start = 0,
+  end = 0,
+  peaks = [],
+  drag,
+  playback,
+  playingAt;
+let dirty = false,
+  busy = false,
+  waveVersion = 0,
+  timer,
+  trackURL;
+const row = () => project.segments.find((s) => s.id === selected);
+const position = () => project.segments.findIndex((s) => s.id === selected);
+const total = () => project.master.frames;
+const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+
+function toast(message) {
+  const el = $("toast");
+  (document.querySelector("dialog[open]") || document.body).append(el);
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => (el.hidden = true), 4800);
+}
+async function run(fn) {
+  if (busy) return;
+  busy = true;
+  document.body.setAttribute("aria-busy", "true");
+  try {
+    await fn();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    busy = false;
+    document.body.setAttribute("aria-busy", "false");
+  }
+}
+const click = (id, fn) => ($(id).onclick = () => run(fn));
+async function api(action, body = {}, file = null) {
+  const headers = { "X-Workbench": "1" };
+  if (file) headers["X-Name"] = encodeURIComponent(file.name);
+  else headers["Content-Type"] = "application/json";
+  const response = await fetch("/api/" + action, { method: "POST", headers, body: file || JSON.stringify(body) });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw Error(err.error || "本地请求失败，请检查工作台终端");
+  }
+  return response.headers.get("Content-Type") === "audio/wav" ? response.blob() : response.json();
+}
+function call(action, fields = {}) {
+  return api(action, { project: project.id, revision: project.revision, ...fields });
+}
+function options(id, entries, keep = false) {
+  const el = $(id),
+    value = el.value;
+  el.replaceChildren(...entries.map(([v, t]) => new Option(t, v)));
+  if (keep && entries.some(([v]) => v === value)) el.value = value;
+}
+for (const key of ["language", "defaultLanguage"])
+  options(
+    key,
+    Object.entries(lang).map(([v, t]) => [v, t + " · " + v]),
+  );
+for (const el of document.querySelectorAll(".close")) el.onclick = () => el.closest("dialog").close();
+function details(title, body) {
+  $("heading").textContent = title;
+  $("body").innerHTML = body;
+  $("confirm").hidden = true;
+  if (!$("details").open) $("details").showModal();
+  $("body").scrollTop = 0;
+}
+
+async function library() {
+  await flush();
+  stop();
+  const recent = await api("list");
+  project = null;
+  waveVersion++;
+  dirty = false;
+  $("editor").hidden = $("publish").hidden = true;
+  $("library").hidden = false;
+  $("status").textContent = "本地模式";
+  $("projects").innerHTML =
+    recent
+      .map(
+        (p) => `<button data-id="${esc(p.id)}">
+  <b>${esc(p.name)} <small class="muted"> · ${esc(p.id.slice(0, 8))}</small></b>
+  <span>${p.count} 句</span><time>${esc(p.updated ? new Date(p.updated).toLocaleString("zh-CN") : "")}</time>
+  <span>打开</span></button>`,
+      )
+      .join("") || "<p>暂无工程。导入素材或打开合成样例后，会在这里自动保存。</p>";
+}
+$("projects").onclick = (e) => {
+  const btn = e.target.closest("button[data-id]");
+  if (btn) run(async () => enter(await api("open", { project: btn.dataset.id })));
+};
+click("home", library);
+click("recent", library);
+click("demo", async () => enter(await api("demo")));
+
+let token = null,
+  uploadNumber = 0;
+function discard(id) {
+  if (id) api("discard", { token: id }).catch(() => toast("临时副本将在关闭工作台后清理。"));
+}
+function subtitleMode() {
+  const external = $("subtitleIndex").value === "file",
+    manual = $("subtitleIndex").value === "none";
+  $("subInput").hidden = !external;
+  $("subtitle").required = external;
+  $("alignment").hidden = manual;
+  $("refHint").textContent = manual
+    ? "未启用语音识别，将建立一条待标注的全轨记录。"
+    : $("ref").value === "ref"
+      ? "参考字幕只提供时间和提示，请手工录入原语台词。"
+      : "请确认字幕与音频语言一致。正偏移会让字幕向后移动。";
+}
+function resetTracks() {
+  discard(token);
+  token = null;
+  $("audition").disabled = $("create").disabled = true;
+  options("audioIndex", []);
+  options("subtitleIndex", [
+    ["none", "无字幕 · 手工标注"],
+    ["file", "外挂 SRT / ASS / VTT"],
+  ]);
+  subtitleMode();
+}
+function clearTrack() {
+  $("player").pause();
+  $("player").hidden = true;
+  if (trackURL) URL.revokeObjectURL(trackURL);
+  trackURL = null;
+}
+function showImport() {
+  stop();
+  $("importForm").reset();
+  resetTracks();
+  $("probeHint").textContent = "素材只在本机处理，原文件保持不变。";
+  $("importDialog").showModal();
+}
+click("new", async () => {
+  await flush();
+  showImport();
+});
+click("begin", showImport);
+$("importDialog").onclose = () => {
+  uploadNumber++;
+  clearTrack();
+  discard(token);
+  token = null;
+};
+$("subtitleIndex").onchange = $("ref").onchange = subtitleMode;
+$("audioIndex").onchange = clearTrack;
+function trackName(t) {
+  return [
+    `#${t.index}`,
+    t.title,
+    t.language,
+    t.codec,
+    t.channels ? t.channels + " 声道" : "",
+    t.default ? "默认" : "",
+    t.supported === false ? "不支持的字幕" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+$("source").onchange = async () => {
+  const file = $("source").files[0],
+    n = ++uploadNumber;
+  clearTrack();
+  resetTracks();
+  if (!file) return;
+  $("probeHint").textContent = "正在读取本地轨道…";
+  let uploaded;
+  try {
+    uploaded = await api("upload", {}, file);
+    const info = await api("probe", uploaded);
+    if (n !== uploadNumber) {
+      discard(uploaded.token);
+      return;
+    }
+    token = uploaded.token;
+    options(
+      "audioIndex",
+      info.audio.map((t) => [String(t.index), trackName(t)]),
+    );
+    $("audioIndex").value = (info.audio.find((t) => t.default) || info.audio[0]).index;
+    for (const sub of info.subtitles) {
+      const opt = new Option(trackName(sub), sub.index);
+      opt.disabled = !sub.supported;
+      $("subtitleIndex").add(opt);
+    }
+    $("probeHint").textContent = `找到 ${info.audio.length} 条音轨、${info.subtitles.length} 条内封字幕轨。`;
+    $("create").disabled = $("audition").disabled = false;
+  } catch (error) {
+    discard(uploaded?.token);
+    if (n === uploadNumber) $("probeHint").textContent = error.message;
+  }
+};
+click("audition", async () => {
+  clearTrack();
+  const blob = await api("track", { token, audio_index: +$("audioIndex").value });
+  trackURL = URL.createObjectURL(blob);
+  $("player").src = trackURL;
+  $("player").hidden = false;
+  await $("player").play();
+});
+$("importForm").onsubmit = (e) => {
+  e.preventDefault();
+  run(async () => {
+    if (!token) throw Error("请先选择有效素材");
+    const mode = $("subtitleIndex").value;
+    const fields = {
+      token,
+      audio_index: +$("audioIndex").value,
+      speaker: $("defaultSpeaker").value,
+      language: $("defaultLanguage").value,
+      offset_ms: mode === "none" ? 0 : +$("offset").value,
+      reference_only: $("ref").value === "ref" && mode !== "none",
+    };
+    $("create").disabled = true;
+    $("create").textContent = "正在制作母带…";
+    try {
+      if (mode === "file") fields.subtitle = (await api("upload", {}, $("subtitle").files[0])).token;
+      else if (mode !== "none") fields.subtitle_index = +mode;
+      const p = await api("create", fields);
+      token = null;
+      $("importDialog").close();
+      await enter(p);
+    } catch (error) {
+      discard(fields.subtitle);
+      throw error;
+    } finally {
+      $("create").disabled = false;
+      $("create").textContent = "创建工程";
+    }
+  });
+};
+
+function filters() {
+  const roles = [...new Set(project.segments.map((s) => s.speaker))].filter(Boolean);
+  options("role", [["", "全部角色"], ...roles.map((r) => [r, r])], true);
+  const issues = new Set(project.segments.flatMap((s) => s.flags.map((f) => f.type)));
+  options(
+    "flag",
+    [["", "全部异常类型"], ["any", "仅看有异常"], ...Array.from(issues, (t) => [t, labels[t] || t])],
+    true,
+  );
+}
+function visible() {
+  const state = $("state").value,
+    role = $("role").value,
+    flag = $("flag").value,
+    q = $("search").value.trim().toLowerCase();
+  return project.segments.filter(
+    (s) =>
+      (!state || s.review === state) &&
+      (!role || s.speaker === role) &&
+      (!flag || s.flags.some((f) => flag === "any" || f.type === flag)) &&
+      (!q || (s.text + " " + s.subtitle).toLowerCase().includes(q)),
+  );
+}
+function listRows(scroll = false) {
+  const shown = new Set(visible().map((s) => s.id));
+  const counts = project.segments.filter((s) => s.review === "keep").length;
+  $("totals").textContent = `${shown.size} / ${project.segments.length} 句 · 保留 ${counts}`;
+  $("rows").innerHTML =
+    project.segments
+      .map((s, i) => {
+        if (!shown.has(s.id)) return "";
+        const badge = s.flags.length
+          ? `<span class="badge risk" title="${esc(s.flags.map((f) => f.reason).join(" · "))}">${esc(labels[s.flags[0].type] || "异常")}${s.flags.length > 1 ? " +" + (s.flags.length - 1) : ""}</span>`
+          : "—";
+        return `<tr tabindex="0" class="${s.id === selected ? "active" : ""}" data-id="${esc(s.id)}">
+    <td>${two(i + 1)}</td><td>${clock(s.start)}<br>${clock(s.end)}</td>
+    <td><small>${esc(s.speaker)} · ${esc(s.language)}</small>${esc(s.text) || '<span class="muted">待录入</span>'}</td>
+    <td>${badge}</td><td><span class="badge ${esc(s.review)}">${states[s.review]}</span></td></tr>`;
+      })
+      .join("") || '<tr><td colspan="5">无匹配句子，请调整筛选条件。</td></tr>';
+  const tr = $("rows").querySelector(".active");
+  if (scroll && tr) {
+    const wrap = tr.closest(".table-wrap");
+    const diff = tr.getBoundingClientRect().top - wrap.getBoundingClientRect().top;
+    if (diff < 40 || diff + tr.offsetHeight > wrap.clientHeight) wrap.scrollTop += diff - 52;
+  }
+}
+for (const id of ["flag", "role", "state", "search"]) $(id).oninput = () => listRows();
+$("rows").onclick = (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (tr) run(() => select(tr.dataset.id));
+};
+$("rows").onkeydown = (e) => {
+  if (e.key === "Enter") e.target.click();
+};
+
+function fields() {
+  return {
+    text: $("text").value,
+    start: $("start").valueAsNumber,
+    end: $("end").valueAsNumber,
+    speaker: $("speaker").value,
+    language: $("language").value,
+  };
+}
+function pending(value) {
+  dirty = value;
+  $("save").disabled = !value;
+  $("undo").disabled = !value && !project.can_undo;
+  $("status").textContent = value ? "尚未保存" : "已保存 · 版本 " + project.revision;
+}
+function render() {
+  const s = row(),
+    i = position();
+  $("number").textContent = "第 " + (i + 1) + " 句";
+  $("duration").textContent = ((s.end - s.start) / rate).toFixed(3) + " 秒";
+  for (const k of ["start", "end", "speaker", "language", "text"]) $(k).value = s[k];
+  $("original").textContent = s.source_ids.length
+    ? (s.reference_only ? "参考字幕" : "原字幕") +
+      (s.original_ms ? " · " + s.original_ms.join(" – ") + " ms" : "") +
+      "　" +
+      s.subtitle
+    : "手工标注";
+  $("undo").disabled = !project.can_undo;
+  $("prev").disabled = i === 0;
+  $("next").disabled = $("merge").disabled = i === project.segments.length - 1;
+  $("issues").innerHTML =
+    s.flags.map((f) => `<div>${esc(f.reason)}</div>`).join("") ||
+    '<span class="muted">规则未发现异常，请试听后决定。</span>';
+  for (const k in states) $(k).classList.toggle("active", s.review === k);
+  pending(false);
+  filters();
+  listRows(true);
+  draw();
+}
+async function enter(p) {
+  project = p;
+  selected = p.segments[0].id;
+  $("library").hidden = true;
+  $("editor").hidden = $("publish").hidden = false;
+  $("title").textContent = p.name;
+  const src = p.source,
+    sub = src.subtitle;
+  $("info").textContent =
+    `${clock(p.master.frames)} · 32 kHz 单声道 · ${p.master.frames} 帧 · 音轨 #${src.audio.index} · ` +
+    (sub
+      ? (sub.kind === "embedded" ? "内封 #" + sub.index : sub.name) + " · 偏移 " + src.offset_ms + " ms"
+      : "手工标注");
+  $("info").title = p.directory;
+  $("warnings").hidden = !p.warnings.length;
+  $("warnings").textContent = p.warnings.join("　");
+  for (const id of ["flag", "state", "role", "search"]) $(id).value = "";
+  cursor = Math.floor((row().start + row().end) / 2);
+  peaks = [];
+  start = 0;
+  end = total();
+  render();
+  await fit();
+}
+async function mutate(action, args = {}) {
+  stop();
+  const result = await call("edit", { action, id: selected, ...args });
+  project = result.project;
+  selected = result.selected;
+  if (cursor < row().start || cursor > row().end) cursor = Math.floor((row().start + row().end) / 2);
+  render();
+}
+async function flush() {
+  if (!dirty) return;
+  if (!$("form").reportValidity()) throw Error("请填写有效的整数切点");
+  await mutate("edit", { fields: fields() });
+}
+async function select(id) {
+  await flush();
+  stop();
+  selected = id;
+  cursor = Math.floor((row().start + row().end) / 2);
+  render();
+  if (row().start < start || row().end > end) await fit();
+}
+$("form").oninput = () => {
+  pending(true);
+  draw();
+};
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  run(flush);
+};
+window.onbeforeunload = (e) => {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+};
+for (const decision in states)
+  click(decision, async () => {
+    await flush();
+    await mutate("review", { review: decision });
+  });
+click("prev", () => select(project.segments[position() - 1].id));
+click("next", () => select(project.segments[position() + 1].id));
+click("split", async () => {
+  const text = $("text"),
+    pos = Array.from(text.value.slice(0, text.selectionStart)).length;
+  const at = cursor;
+  await flush();
+  await mutate("split", { at, position: pos });
+  toast("已按时间和文字光标拆分，请核对两句台词。");
+});
+click("merge", async () => {
+  await flush();
+  if (confirm("合并时间顺序中的下一句？合并后需要重新审核。")) {
+    await mutate("merge");
+    await fit();
+  }
+});
+click("add", async () => {
+  await flush();
+  const a = cursor >= total() ? row().end : cursor,
+    b = project.segments.find((s) => s.start > a)?.start || total();
+  if (a >= b) throw Error("请单击波形选择新句的起点");
+  await mutate("add", { start: a, end: Math.min(a + rate, b) });
+  $("text").focus();
+});
+click("undo", async () => {
+  if (dirty) {
+    render();
+    return;
+  }
+  await mutate("undo");
+  await fit();
+});
+
+// The envelope is only for display. The cursor and drag handles never round-trip through clock strings.
+const canvas = $("wave");
+function draw() {
+  if (!project || end <= start) return;
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight,
+    ratio = devicePixelRatio;
+  if (!w || !h) return;
+  const g = canvas.getContext("2d");
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+    canvas.width = Math.round(w * ratio);
+    canvas.height = Math.round(h * ratio);
+  }
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const x = (s) => ((s - start) / (end - start)) * w;
+  const a = +$("start").value,
+    b = +$("end").value,
+    middle = (h + 18) / 2;
+  const playhead = playingAt ?? cursor;
+  g.fillStyle = "#1b434e";
+  g.fillRect(x(a), 19, x(b) - x(a), h - 19);
+  g.font = "11px Consolas,monospace";
+  const ticks = Math.max(2, Math.floor(w / 115));
+  for (let i = 0; i < ticks; i++) {
+    const pos = (i * w) / ticks;
+    g.fillStyle = "#8ca5be";
+    g.fillText(clock(start + ((end - start) * i) / ticks), pos + 4, 12);
+    g.fillStyle = "#a2c8dd22";
+    g.fillRect(pos, 20, 1, h - 20);
+  }
+  g.fillStyle = "#b4cce43b";
+  g.fillRect(0, middle, w, 1);
+  const scale = (h - 27) / 65536;
+  peaks.forEach(([lo, hi], i) => {
+    const pos = (i * w) / peaks.length;
+    g.fillStyle = pos >= x(a) && pos < x(b) ? "#63e9c1" : "#7194bc";
+    g.fillRect(pos, middle - hi * scale, Math.max(1, w / peaks.length), Math.max(1, (hi - lo) * scale));
+  });
+  for (const [sample, edge] of [
+    [a, 1],
+    [b, -1],
+  ]) {
+    if (sample < start || sample > end) continue;
+    const pos = clamp(x(sample), 1, w - 1);
+    g.fillStyle = "#60e4bc";
+    g.fillRect(pos - 1, 20, 2, h - 20);
+    g.fillRect(pos, 20, edge * 11, 21);
+    g.fillRect(pos, h - 21, edge * 11, 21);
+    g.fillStyle = "#14605b";
+    g.fillRect(pos + edge * 5, 25, edge, 10);
+    g.fillRect(pos + edge * 5, h - 16, edge, 10);
+  }
+  const pos = x(playhead);
+  g.fillStyle = "#ffcc77";
+  g.fillRect(pos, 19, 1.5, h - 19);
+  g.beginPath();
+  g.moveTo(pos - 5, 18);
+  g.lineTo(pos + 5, 18);
+  g.lineTo(pos, 26);
+  g.fill();
+  $("playtime").textContent = clock(playhead) + "  /  " + clock(total());
+  $("range").textContent = `[${a}, ${b}) · 光标 ${playhead}`;
+}
+async function setWindow(left, frames) {
+  const size = clamp(Math.round(frames), Math.min(total(), 32), total());
+  const a = clamp(Math.round(left), 0, total() - size),
+    b = a + size,
+    version = ++waveVersion;
+  const data = await call("peaks", { start: a, end: b });
+  if (version !== waveVersion) return;
+  start = a;
+  end = b;
+  peaks = data;
+  draw();
+}
+function fit() {
+  const s = row(),
+    span = Math.max(0, s.end - s.start),
+    pad = Math.max(8000, span * 0.25);
+  return setWindow(s.start - pad, span + 2 * pad);
+}
+function zoom(factor) {
+  const anchor = cursor >= start && cursor <= end ? cursor : (start + end) / 2;
+  return setWindow(anchor - (anchor - start) * factor, (end - start) * factor);
+}
+click("fit", fit);
+click("all", () => setWindow(0, total()));
+click("plus", () => zoom(0.5));
+click("minus", () => zoom(2));
+click("left", () => setWindow(start - (end - start) * 0.5, end - start));
+click("right", () => setWindow(start + (end - start) * 0.5, end - start));
+function sampleAt(e) {
+  const bounds = canvas.getBoundingClientRect();
+  return clamp(Math.round(start + ((e.clientX - bounds.left) / bounds.width) * (end - start)), start, end);
+}
+function hit(s) {
+  const d1 = Math.abs(+$("start").value - s),
+    d2 = Math.abs(+$("end").value - s);
+  if ((Math.min(d1, d2) * canvas.clientWidth) / (end - start) <= 10) return d1 < d2 ? "start" : "end";
+}
+canvas.onpointerdown = (e) => {
+  if (busy || e.button !== 0) return;
+  stop();
+  cursor = sampleAt(e);
+  const edge = hit(cursor);
+  if (edge) {
+    drag = { edge, from: cursor, prior: $(edge).value, dirty };
+    canvas.setPointerCapture(e.pointerId);
+  }
+  draw();
+};
+canvas.onpointermove = (e) => {
+  const t = sampleAt(e);
+  canvas.style.cursor = drag || hit(t) ? "ew-resize" : "crosshair";
+  if (!drag || (drag.from === t && !drag.changed)) return;
+  const key = drag.edge;
+  drag.changed = true;
+  cursor =
+    key === "start"
+      ? clamp(t, 0, Math.max(0, +$("end").value - 1))
+      : clamp(t, Math.min(total(), +$("start").value + 1), total());
+  $(key).value = cursor;
+  pending(true);
+  draw();
+};
+canvas.onpointerup = () => {
+  const moved = drag?.changed;
+  drag = null;
+  if (moved) run(flush);
+};
+canvas.onpointercancel = () => {
+  if (drag) {
+    $(drag.edge).value = drag.prior;
+    pending(drag.dirty);
+    drag = null;
+    draw();
+  }
+};
+new ResizeObserver(draw).observe(canvas);
+
+function stop() {
+  if (playback) {
+    playback.pause();
+    URL.revokeObjectURL(playback.src);
+  }
+  playback = null;
+  playingAt = null;
+  $("listen").setAttribute("aria-pressed", "false");
+  draw();
+}
+async function listen(context) {
+  await flush();
+  stop();
+  const a = Math.max(row().start - context, 0),
+    b = Math.min(row().end + context, total());
+  if (b <= a) throw Error("请先修正本句的起止点");
+  const limit = Math.min(a + 180 * rate, b);
+  const blob = await call("audio", { start: a, end: limit });
+  if (limit < b) toast("本句较长，试听前 180 秒。");
+  const audio = new Audio(URL.createObjectURL(blob));
+  playback = audio;
+  audio.onended = () => {
+    if (playback === audio) stop();
+  };
+  await audio.play();
+  if (playback === audio) $("listen").setAttribute("aria-pressed", "true");
+  function step() {
+    if (playback !== audio) return;
+    playingAt = Math.min(limit, a + Math.round(audio.currentTime * rate));
+    draw();
+    requestAnimationFrame(step);
+  }
+  step();
+}
+click("listen", () => listen(0));
+click("context", () => listen(rate));
+click("stop", stop);
+document.addEventListener("keydown", (e) => {
+  if (project && !document.querySelector("dialog[open]") && (e.ctrlKey || e.metaKey) && e.key === "s") {
+    e.preventDefault();
+    run(flush);
+    return;
+  }
+  if (!project || document.querySelector("dialog[open]") || /INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName))
+    return;
+  if (e.code === "Space") {
+    e.preventDefault();
+    run(() => (playback ? stop() : listen(0)));
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === "z") {
+    e.preventDefault();
+    $("undo").click();
+  }
+});
+
+click("history", async () => {
+  await flush();
+  const actions = { edit: "修改", review: "审核", undo: "撤销", split: "拆分", merge: "合并", add: "新增" };
+  const versions = await call("history");
+  const describe = (rows) =>
+    rows
+      .map(
+        (s) =>
+          `[${s.start}, ${s.end}) ${esc(s.speaker)} · ${esc(s.language)} · ${states[s.review]}<br>${esc(s.text)}`,
+      )
+      .join("<br>") || "无";
+  details(
+    "修订记录",
+    `<p>工程目录</p><code>${esc(project.directory)}</code>` +
+      versions
+        .map(
+          (v, i) => `<article><b>${i + 1} · ${actions[v.action]}</b>　${new Date(v.at).toLocaleString("zh-CN")}
+ <div class="muted">${describe(v.before)}</div><div>→ ${describe(v.after)}</div></article>`,
+        )
+        .reverse()
+        .join("") +
+      (versions.length ? "" : "<p>还没有修改记录。</p>"),
+  );
+});
+click("publish", async () => {
+  await flush();
+  stop();
+  const plan = await call("preview");
+  const stats = Object.entries(plan.speakers)
+    .map(([speaker, x]) => `<p>${esc(speaker)} · ${x.count} 句 · ${(x.frames / rate).toFixed(3)} 秒</p>`)
+    .join("");
+  const names = new Map(project.segments.map((s, i) => [s.id, i + 1]));
+  details(
+    "核对导出批次",
+    `<p><strong>${plan.count} 句</strong>　${(plan.frames / rate).toFixed(3)} 秒 · ${plan.frames} 帧</p>
+  ${stats}<p>新批次目录</p><code>${esc(plan.path)}</code>
+  <p>${plan.conflicts.length ? esc(plan.conflicts.join("，")) : "未发现文件名冲突。每个文件将回读校验。"}</p>
+  ${plan.skipped.length ? "<h3>跳过 " + plan.skipped.length + " 句</h3>" : ""}
+  ${plan.skipped.map((s) => `<article>第 ${names.get(s.id)} 句 · ${esc(s.reason)}</article>`).join("")}
+  ${plan.count ? "<h3>已确认保留</h3>" : "<p>请先保留至少一句有效台词。</p>"}
+  ${plan.files.map((f) => `<article>第 ${names.get(f.id)} 句 · ${f.frames} 帧 · ${esc(f.text)}</article>`).join("")}`,
+  );
+  $("confirm").hidden = !plan.count || !!plan.conflicts.length;
+  click("confirm", async () => {
+    $("confirm").disabled = true;
+    try {
+      const result = await call("export", { token: plan.token });
+      details(
+        "导出完成",
+        `<p><strong>${result.count} 个 WAV</strong>　共 ${result.frames} 帧，已逐条校验。</p>
+    <p>在 GPT-SoVITS 中选择此目录下的 train.list，并将音频目录指向同一位置。</p>
+    <code>${esc(result.path)}</code><p>manifest.json 保存切点，review.csv 保留全部审核记录。</p>`,
+      );
+    } finally {
+      $("confirm").disabled = false;
+    }
+  });
+});
+
+function illustration() {
+  const g = $("illustration").getContext("2d");
+  g.fillStyle = "#224656";
+  g.fillRect(260, 30, 490, 320);
+  for (let i = 0; i < 1000; i += 50) {
+    g.fillStyle = "#a2c8dd25";
+    g.fillRect(i, 30, 1, 320);
+  }
+  for (let i = 0; i < 1000; i += 7) {
+    const h =
+      6 + 118 * Math.abs(Math.sin(i * 0.013) * Math.cos(i * 0.005)) * (0.45 + 0.68 * Math.abs(Math.sin(i * 2.12)));
+    g.fillStyle = i > 260 && i < 750 ? "#60e4bc" : "#7194bc";
+    g.fillRect(i, 190 - h, 4, h * 2);
+  }
+  for (const x of [260, 750]) {
+    g.fillStyle = "#60e4bc";
+    g.fillRect(x, 30, 4, 320);
+    g.fillRect(x - 8, 26, 20, 32);
+    g.fillRect(x - 8, 320, 20, 32);
+  }
+  g.fillStyle = "#ffc370";
+  g.fillRect(530, 30, 3, 320);
+}
+illustration();
+run(library);

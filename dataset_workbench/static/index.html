@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>切点 · GPT-SoVITS 训练集工作台</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="logo" viewBox="0 0 32 32">
+        <path d="M4 13v6m6-11v16m6-21v26m6-20v14m6-10v6" stroke-width="3.5" stroke-linecap="round" fill="none" />
+      </symbol>
+      <symbol id="in" viewBox="0 0 24 24"><path d="M3 15v5h18v-5M12 3v13m-5-5 5 5 5-5" /></symbol>
+      <symbol id="out" viewBox="0 0 24 24"><path d="M3 15v5h18v-5M12 16V3m-5 5 5-5 5 5" /></symbol>
+      <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8z" /></symbol>
+      <symbol id="undo-icon" viewBox="0 0 24 24"><path d="m9 4-6 6 6 6M3 10h12a6 6 0 0 1 6 6v3" /></symbol>
+      <symbol id="cut" viewBox="0 0 24 24">
+        <circle cx="5" cy="6" r="3" />
+        <circle cx="5" cy="18" r="3" />
+        <path d="m7 8 14 13M7 16 21 3" />
+      </symbol>
+    </svg>
+    <header>
+      <button id="home" class="logo" title="返回工程列表">
+        <svg><use href="#logo" /></svg>切点
+      </button>
+      <span class="brand">GPT-SoVITS 训练集工作台</span>
+      <span class="spacer"></span><span class="online" id="status">本地模式</span>
+      <button id="recent">工程列表</button>
+      <button id="new">
+        <svg><use href="#in" /></svg>导入素材
+      </button>
+      <button id="publish" class="primary" hidden>
+        <svg><use href="#out" /></svg>预览导出
+      </button>
+    </header>
+    <main id="library">
+      <section class="intro">
+        <div>
+          <div class="eyebrow">本地音频编辑</div>
+          <h1>从一段录音开始</h1>
+          <p>导入音视频和字幕，逐句试听、调整切点，再导出训练清单。</p>
+          <button class="primary" id="begin">
+            <svg><use href="#in" /></svg>选择素材
+          </button>
+          <button class="ghost" id="demo">
+            <svg><use href="#play" /></svg>试用合成样例
+          </button>
+        </div>
+        <canvas id="illustration" width="1000" height="380" aria-hidden="true"></canvas>
+      </section>
+      <h2>最近工程</h2>
+      <section id="projects" class="panel"></section>
+    </main>
+    <main id="editor" hidden>
+      <div class="project-title">
+        <div>
+          <h1 id="title"></h1>
+          <div class="muted" id="info"></div>
+        </div>
+        <div class="spacer"></div>
+        <button id="history">修订记录</button
+        ><button id="undo">
+          <svg><use href="#undo-icon" /></svg>撤销
+        </button>
+      </div>
+      <div id="warnings" hidden></div>
+      <section class="timeline">
+        <div class="flex">
+          <button id="listen" class="mint">
+            <svg><use href="#play" /></svg>试听本句</button
+          ><button id="context">前后各 1 秒</button><button id="stop">停止</button> <output id="playtime"></output>
+          <div class="spacer"></div>
+          <button id="left" title="向前平移">‹</button><button id="minus" title="缩小">−</button>
+          <button id="fit">聚焦本句</button><button id="all">全轨</button><button id="plus" title="放大">＋</button
+          ><button id="right" title="向后平移">›</button>
+        </div>
+        <canvas id="wave" aria-label="音频波形，可拖动左右边界，单击选择拆分点"></canvas>
+        <div class="flex wave-hint">
+          <span>拖动绿色边界调整切点，单击波形定位拆分点</span>
+          <div class="spacer"></div>
+          <span id="range"></span>
+        </div>
+      </section>
+      <div class="grid">
+        <section class="panel queue">
+          <div class="flex section-title">
+            <h2>句子列表</h2>
+            <span id="totals"></span>
+            <div class="spacer"></div>
+            <button id="add">＋ 添加句子</button>
+          </div>
+          <div class="filters flex">
+            <select id="state" aria-label="审核状态">
+              <option value="">全部状态</option>
+              <option value="pending">待复核</option>
+              <option value="keep">已保留</option>
+              <option value="exclude">已排除</option></select
+            ><select id="role" aria-label="筛选角色"></select
+            ><select id="flag" aria-label="筛选异常"></select
+            ><input id="search" type="search" aria-label="搜索台词" placeholder="搜索台词" />
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>时间段</th>
+                  <th>角色与台词</th>
+                  <th>异常</th>
+                  <th>审核</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <div class="legend">规则质检已运行 · 语音识别、声纹和串音检测均未运行</div>
+        </section>
+        <section class="panel inspector">
+          <div class="flex section-title">
+            <h2 id="number">编辑句子</h2>
+            <span id="duration"></span>
+            <div class="spacer"></div>
+            <button id="prev" title="上一句">↑</button><button id="next" title="下一句">↓</button>
+          </div>
+          <form id="form">
+            <div class="pair">
+              <label>起点 · 采样点<input type="number" id="start" required step="1" min="0" /></label
+              ><label>终点 · 不含此点<input type="number" id="end" required step="1" min="0" /></label>
+            </div>
+            <div class="pair">
+              <label>角色<input id="speaker" maxlength="100" /></label
+              ><label>音频语种<select id="language"></select></label>
+            </div>
+            <div id="original" class="muted"></div>
+            <label>训练文本<textarea rows="2" id="text" placeholder="按原语录入台词"></textarea></label>
+            <div class="flex tools">
+              <button type="button" id="split" title="按波形光标与文字光标拆分">
+                <svg><use href="#cut" /></svg>拆分</button
+              ><button type="button" id="merge">合并下句</button>
+              <div class="spacer"></div>
+              <button type="submit" class="save" id="save">保存修改</button>
+            </div>
+          </form>
+          <div id="issues"></div>
+          <div class="decisions">
+            <button id="keep">✓ 保留</button><button id="pending">待复核</button
+            ><button id="exclude">× 排除</button>
+          </div>
+        </section>
+      </div>
+    </main>
+    <dialog id="importDialog">
+      <form id="importForm">
+        <div class="flex">
+          <h2>导入素材</h2>
+          <div class="spacer"></div>
+          <button type="button" class="close" aria-label="取消导入">×</button>
+        </div>
+        <label
+          >音频或视频<input id="source" type="file" accept="audio/*,video/*,.wav,.mkv,.flac,.webm,.m4a" required
+        /></label>
+        <p class="muted" id="probeHint">素材只在本机处理，原文件保持不变。</p>
+        <div class="flex">
+          <label class="grow">音轨<select id="audioIndex" required></select></label
+          ><button type="button" id="audition" disabled>试听前 10 秒</button>
+        </div>
+        <audio id="player" controls hidden></audio>
+        <label>字幕来源<select id="subtitleIndex"></select></label>
+        <label id="subInput" hidden
+          >外挂字幕 · UTF-8 或 UTF-16<input id="subtitle" type="file" accept=".srt,.ass,.ssa,.vtt"
+        /></label>
+        <div class="pair">
+          <label>默认角色<input id="defaultSpeaker" value="spk01" required maxlength="100" /></label
+          ><label>音频语种<select id="defaultLanguage"></select></label>
+        </div>
+        <div id="alignment" class="pair">
+          <label>字幕偏移 · 毫秒<input type="number" step="1" id="offset" value="0" required /></label>
+          <label
+            >字幕用途<select id="ref">
+              <option value="ref">翻译或参考字幕</option>
+              <option value="same">同语种，可作台词</option>
+            </select></label
+          >
+        </div>
+        <p id="refHint" class="muted"></p>
+        <button class="primary wide" id="create" disabled>创建工程</button>
+      </form>
+    </dialog>
+    <dialog id="details">
+      <div class="flex">
+        <h2 id="heading"></h2>
+        <div class="spacer"></div>
+        <button class="close" aria-label="关闭">×</button>
+      </div>
+      <div id="body"></div>
+      <button id="confirm" class="primary wide" hidden>确认导出</button>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
