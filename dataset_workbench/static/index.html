@@ -125,6 +125,7 @@
               <option value="hint">声纹需复听</option>
               <option value="adjusted">短句复算后达标</option>
               <option value="guarded">临界复核未通过</option>
+              <option value="slow">减速补偿后达标</option>
               <option value="unknown">未判定</option></select
             ><select id="flag" aria-label="筛选异常"></select
             ><input id="search" type="search" aria-label="搜索台词" placeholder="搜索台词" />
@@ -414,10 +415,10 @@
           <label class="toggle"><input id="robustVoice" type="checkbox" checked />短句声纹复算</label>
           <label class="toggle"><input id="adaptiveVoice" type="checkbox" checked />自适应复算</label>
           <label class="toggle"><input id="enhancedVoice" type="checkbox" checked />噪声与临界复核</label>
+          <label class="toggle"><input id="slowVoice" type="checkbox" checked />极短句减速补偿</label>
           <p class="muted">
-            自适应模式按原分复算 0.5 秒至不足 1 秒的短句。开启噪声与临界复核后，噪声短句可追加一档变速。
-            原分刚达标且低于 0.62 时，对不超过 6
-            秒、无明显持续高频噪声的片段检查轻微变速后的稳定性。判定变化请复听，审核决定由你确认。
+            自适应模式复算 0.5 秒至不足 1 秒的短句。噪声与临界复核会检查低于 0.62 的临界达标片段。 减速补偿只对 500
+            至不足 600 毫秒的噪声短句追加比对。请复听原声后再决定是否保留。
           </p>
           <p class="muted">
             普通话预设仅在三种合成音色上校准。短句加噪、变速可能造成误排除，请先用已知样例校准。只用有权使用的干净独白，建议每条

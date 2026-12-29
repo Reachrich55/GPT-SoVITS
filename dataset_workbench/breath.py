@@ -26,7 +26,8 @@ def coupled(audio: np.ndarray) -> dict | None:
         return None
     low = 10 * np.log10(voice[active] + 1e-14)
     lower, upper = np.quantile(low, (0.20, 0.80))
-    if upper - lower < 6:
+    dynamic = upper - lower
+    if dynamic < 4:
         return None
 
     high = 10 * np.log10(power[:, 64:160].sum(axis=1) + 1e-14)
@@ -38,6 +39,22 @@ def coupled(audio: np.ndarray) -> dict | None:
     tracking = (np.median(hiss[loud]) - np.median(hiss[quiet])) / (np.median(low[loud]) - np.median(low[quiet]))
     if not 0.55 <= tracking <= 1.45:
         return None
+
+    # With less loudness variation the two level groups alone are
+    # inconclusive. Require close agreement across the full envelope.
+    extra = {}
+    if dynamic < 6:
+        if len(low) < 32 or p80 - p20 > 3:
+            return None
+        x = low - low.mean()
+        y = hiss - hiss.mean()
+        norm = np.linalg.norm(x) * np.linalg.norm(y)
+        if norm <= 1e-12 or x @ y < 0.9 * norm:
+            return None
+        extra = {
+            "dynamic_db": round(float(dynamic), 2),
+            "envelope_correlation": round(float(x @ y / norm), 3),
+        }
 
     # Protect independent wideband bursts (including those in speech gaps).
     top = 10 * np.log10(power[:, 180:244].sum(axis=1) + 1e-14)
@@ -51,4 +68,5 @@ def coupled(audio: np.ndarray) -> dict | None:
         "tracking": round(float(tracking), 3),
         "median_ratio_db": round(float(ratio), 2),
         "spread_db": round(float(p80 - p20), 2),
+        **extra,
     }

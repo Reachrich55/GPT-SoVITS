@@ -99,6 +99,7 @@ class EnhancedFlow(unittest.TestCase):
                 expect(enhanced).to_be_disabled()
                 page.check("#adaptiveVoice")
                 expect(enhanced).to_be_enabled()
+                page.uncheck("#slowVoice")
                 page.set_input_files("#references", [DATA / f"t3-yaoyao-{i}.wav" for i in (0, 1)])
                 click("#runAnalysis")
                 expect(page.locator("#applyProcess")).to_be_visible(timeout=60000)
@@ -127,6 +128,7 @@ class EnhancedFlow(unittest.TestCase):
         rows = view["segments"]
         self.assertEqual([s["review"] for s in rows], ["pending", "exclude"])
         self.assertEqual([s["speaker_info"]["match"] for s in rows], [True, False])
+        self.assertFalse(any(s["speaker_info"]["slow_enabled"] for s in rows))
         self.assertEqual([s["speaker_info"]["raw_match"] for s in rows], [False, True])
         self.assertTrue(all(s["speaker_info"]["review_hint"] for s in rows))
         if keep:

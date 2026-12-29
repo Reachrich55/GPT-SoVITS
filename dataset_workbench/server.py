@@ -112,7 +112,8 @@ class Workspace:
         """One upload transaction. A truncated body cannot leave a partial enrollment."""
         robust, adaptive = args.get("robust", False), args.get("adaptive", False)
         enhanced = args.get("enhanced", False)
-        speaker.validate_recheck(robust, adaptive, enhanced)
+        slow = args.get("slow", False)
+        speaker.validate_recheck(robust, adaptive, enhanced, slow)
         lengths = args["lengths"]
         if (
             not isinstance(lengths, list)
@@ -137,6 +138,7 @@ class Workspace:
                         "robust": robust,
                         "adaptive": adaptive,
                         "enhanced": enhanced,
+                        "slow": slow,
                     },
                 )
         finally:

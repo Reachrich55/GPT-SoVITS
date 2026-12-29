@@ -33,6 +33,11 @@ T7_HASHES = {
     "dataset_workbench.quality": "301b77d481a1ec48fa39003f66613e6cd2af6b4065c078ea01499aa06cf148bd",
     "dataset_workbench.narrowband": NARROW_SHA,
 }
+T8_COMMIT = "5622ed310f6663b4a446105a0034a1654ee438d2"
+T8_HASHES = {
+    **T7_HASHES,
+    "dataset_workbench.narrowband": "5deec60704f393e586ef99ba244af6bcf53ad8333e6f515295bb9bee15bb6693",
+}
 CONTROLS = {
     "controls",
     "extra_controls",
@@ -58,23 +63,36 @@ def detectors():
     return {m.__name__: t7.T6["fingerprint"](m.__file__) for m in modules}
 
 
-def baseline(expected):
-    if {**detectors(), "dataset_workbench.narrowband": NARROW_SHA} != expected:
-        raise ValueError("共享检测模块与 T7 原报告不一致，不能仅替换窄带检测器")
-    source = subprocess.check_output(
-        ["git", "--no-optional-locks", "--no-lazy-fetch", "show", BASE + ":dataset_workbench/narrowband.py"],
-        cwd=ROOT,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if hashlib.sha256(source).hexdigest() != NARROW_SHA:
-        raise ValueError("T7 窄带检测源码校验失败")
-    # A private copy of quality keeps the two detectors independent without patching imports.
-    prior = load("dataset_workbench._quality_t7", quality.__file__)
-    with tempfile.TemporaryDirectory(dir=t7.DATA, prefix="t8-baseline-") as tmp:
-        path = Path(tmp) / "narrowband.py"
-        path.write_bytes(source)
-        prior.narrowband = load("dataset_workbench._narrowband_t7", path)
+def frozen_quality(commit, expected):
+    # Only broadband and intermittent are shared with the live detector.
+    current = detectors()
+    for key in ("dataset_workbench.broadband", "dataset_workbench.intermittent"):
+        if current[key] != expected[key]:
+            raise ValueError(f"共享检测模块已变化 {key}")
+    with tempfile.TemporaryDirectory(dir=t7.DATA, prefix="noise-baseline-") as tmp:
+
+        def historical(name):
+            source = subprocess.check_output(
+                ["git", "--no-optional-locks", "--no-lazy-fetch", "show", f"{commit}:dataset_workbench/{name}.py"],
+                cwd=ROOT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if hashlib.sha256(source).hexdigest() != expected[f"dataset_workbench.{name}"]:
+                raise ValueError(f"历史检测源码校验失败 {name}")
+            path = Path(tmp) / f"{name}.py"
+            path.write_bytes(source)
+            return load(f"dataset_workbench._{name}_{commit[:8]}", path)
+
+        prior = historical("quality")
+        prior.breath = historical("breath")
+        prior.narrowband = historical("narrowband")
     return prior.inspect_noise
+
+
+def baseline(expected):
+    if detectors()["dataset_workbench.quality"] != expected["dataset_workbench.quality"]:
+        raise ValueError("共享质检模块与 T7 原报告不一致")
+    return frozen_quality(BASE, expected)
 
 
 def blind_cases(folder, seeds):
@@ -147,6 +165,7 @@ def verify_history(rows, digest, prior):
 def run(cases, checks, prior=None):
     rows, grouped = [], defaultdict(list)
     identity = hashlib.sha256()
+    order = tuple(checks)
     for name, key, audio, truth in cases:
         identity.update(audio)
         audio.flags.writeable = False
@@ -154,7 +173,7 @@ def run(cases, checks, prior=None):
             for check in checks.values():
                 check(audio)  # Unmeasured warm-up for each batch.
         row = {"case": name, "id": key, "truth": truth}
-        for version in ("t7", "t8") if len(rows) % 2 == 0 else ("t8", "t7"):
+        for version in order if len(rows) % 2 == 0 else reversed(order):
             row[version] = inspect(checks[version], audio, truth)
         rows.append(row)
         grouped[name].append(row)
@@ -198,14 +217,14 @@ def main():
             parser.error("回放目录和源码须与 T7 原报告一致")
         if not all(history.get(key) for key in ("legacy", "replay", "fresh")):
             parser.error("T7 合成报告缺少回放组")
-    versions = detectors()
-    checks = {"t7": baseline(T7_HASHES), "t8": quality.inspect_noise}
+    # Keep the historical replay reproducible when run from a later stage.
+    checks = {"t7": baseline(T7_HASHES), "t8": frozen_quality(T8_COMMIT, T8_HASHES)}
     result = {
         "synthetic": True,
         "fixtures": vars(args),
         "baseline_commit": BASE,
         "reference": args.reference,
-        "detectors": {"t7": T7_HASHES, "t8": versions},
+        "detectors": {"t7": T7_HASHES, "t8": T8_HASHES},
         "metric": "Any noise flag per clip. On annotated clips, one-to-one temporal IoU >= 0.5 on merged intervals.",
         "legacy": run(t7.legacy(), checks, history.get("legacy")),
         "replay": run(t7.phrases(fixture(args.t6, 6), 4), checks, history.get("replay")),
@@ -214,8 +233,6 @@ def main():
     folder = fixture(args.t8, 8)
     split = json.loads((folder / "voices.json").read_bytes())["split"]
     result.update(split=split, seeds=SEEDS[split], blind=run(blind_cases(folder, SEEDS[split]), checks))
-    if detectors() != versions:
-        raise ValueError("评测过程中检测器发生变化")
     target = Path(tempfile.mkdtemp(dir=t7.DATA, prefix="t8-noise-")) / "paired.json"
     with target.open("x", encoding="utf8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2, allow_nan=False)

@@ -12,9 +12,11 @@ let analysisKind, capabilities;
 function syncRecheck() {
   $("adaptiveVoice").disabled = !$("robustVoice").checked;
   $("enhancedVoice").disabled = $("adaptiveVoice").disabled || !$("adaptiveVoice").checked;
+  $("slowVoice").disabled = $("enhancedVoice").disabled || !$("enhancedVoice").checked;
 }
 $("robustVoice").onchange = syncRecheck;
 $("adaptiveVoice").onchange = syncRecheck;
+$("enhancedVoice").onchange = syncRecheck;
 
 function chooseAnalysis(kind) {
   analysisKind = kind;
@@ -42,6 +44,7 @@ click("analyze", async () => {
   if (prior) $("robustVoice").checked = prior.robust_enabled === true;
   if (prior) $("adaptiveVoice").checked = prior.adaptive_enabled === true;
   if (prior) $("enhancedVoice").checked = prior.enhanced_enabled === true;
+  if (prior) $("slowVoice").checked = prior.slow_enabled === true;
   syncRecheck();
   $("mandarinVoice").textContent = "普通话合成校准 " + capabilities.speaker.mandarin_threshold.toFixed(2);
   $("defaultVoice").onclick = () => ($("similarity").value = capabilities.speaker.default_threshold);
@@ -78,6 +81,7 @@ $("analysisForm").onsubmit = (event) => {
           robust: $("robustVoice").checked,
           adaptive: $("robustVoice").checked && $("adaptiveVoice").checked,
           enhanced: !$("enhancedVoice").disabled && $("enhancedVoice").checked,
+          slow: !$("slowVoice").disabled && $("slowVoice").checked,
           lengths: files.map((f) => f.size),
         };
         handle = await api("enroll", settings, new Blob(files), enrollment.signal);
@@ -108,6 +112,7 @@ function matchesVoice(info, filter) {
     return info?.status === "ok" && info.match && info.raw_match === false && info.robust_status === "adjusted";
   if (filter === "guarded")
     return info?.status === "ok" && !info.match && info.raw_match === true && info.robust_status === "guarded";
+  if (filter === "slow") return info?.adaptive_profile === "slow" && matchesVoice(info, "adjusted");
   if (filter === "hint") return info?.status === "ok" && info.review_hint === true;
   // Older analyses lack the reference consistency checks.
   if (filter === "steady") return voiceClass(info) === "match" && info.review_hint === false;
@@ -157,6 +162,7 @@ function detail(kind, info) {
         body +=
           "<div>" +
           mode +
+          (info.slow_enabled ? " · 减速补偿追加 " + info.slow_attempts + " 次" : "") +
           " · " +
           (info.robust_attempts || 0) +
           " 次额外推理 · " +
@@ -182,6 +188,8 @@ function analysisResult(kind, result) {
     $("processMessage").textContent += ` 达标且无声纹提示 ${stable} 句，需复听 ${hints} 句。`;
     const adjusted = done.filter((s) => matchesVoice(s, "adjusted")).length;
     if (adjusted) $("processMessage").textContent += `其中 ${adjusted} 句复算后达标。`;
+    const slow = done.filter((s) => matchesVoice(s, "slow")).length;
+    if (slow) $("processMessage").textContent += ` 含减速补偿后达标 ${slow} 句。`;
     const guarded = done.filter((s) => matchesVoice(s, "guarded")).length;
     if (guarded) $("processMessage").textContent += ` ${guarded} 句临界复核未通过。`;
     if (done.some((s) => s.robust_enabled)) {

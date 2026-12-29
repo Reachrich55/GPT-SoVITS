@@ -231,6 +231,8 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
             note = "变速复算未满足多参考和分数余量要求，保留原判"
             if adaptive is not None:
                 note = "未通过两档变速和多参考一致性检查，保留原判"
+                if row.get("slow_attempts"):
+                    note = "已追加极短句减速补偿，未通过多参考确认，保留原判"
             row.update(robust_status="unchanged", robust_reason=note)
             return
         rates = f"{selected[0]}% 与 {selected[1]}%"
@@ -239,6 +241,8 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
             label = (
                 "原始与加噪参考融合，合并分数高出阈值 0.05 以上" if row["adaptive_profile"] == "mixed" else "原始参考"
             )
+            if row["adaptive_profile"] == "slow":
+                label = "极短句减速补偿，9 dB 加噪参考融合"
             note = f"{label}，{rates} 两档均达标，合并结果通过每条参考音，请复听原声"
         row.update(
             score=best,
@@ -259,13 +263,15 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
     row["reason"] = "。".join(row["warnings"]) + "。"
 
 
-def validate_recheck(robust, adaptive, enhanced):
+def validate_recheck(robust, adaptive, enhanced, slow=False):
     if type(robust) is not bool:
         raise ValueError("请明确选择是否开启短句声纹复算")
     if type(adaptive) is not bool or (adaptive and not robust):
         raise ValueError("自适应复算需要开启短句声纹复算")
     if type(enhanced) is not bool or (enhanced and not adaptive):
         raise ValueError("噪声与临界复核需要开启自适应复算")
+    if type(slow) is not bool or (slow and not enhanced):
+        raise ValueError("极短句减速补偿需要开启噪声与临界复核")
 
 
 def verify(
@@ -280,9 +286,10 @@ def verify(
     robust: bool = False,
     adaptive: bool = False,
     enhanced: bool = False,
+    slow: bool = False,
 ) -> list[dict]:
     """Optional short-clip rechecking includes the original scores and review hints."""
-    validate_recheck(robust, adaptive, enhanced)
+    validate_recheck(robust, adaptive, enhanced, slow)
     details = details or robust
     if not _pcm(samples):
         raise ValueError("声纹比对需要 32 kHz 单声道 PCM16 母带")
@@ -331,6 +338,8 @@ def verify(
                     )
                 if enhanced:
                     row.update(enhanced_enabled=True)
+                if slow:
+                    row.update(slow_enabled=True, slow_attempts=0)
 
     def unavailable(message, status="not_run"):
         checkpoint()
@@ -363,7 +372,11 @@ def verify(
         return unavailable(f"模型加载或注册失败（{type(exc).__name__}）", "failed")
 
     profile = None
-    if enhanced:
+    if slow:
+        from .speaker_slow import SlowEnrollment
+
+        profile = SlowEnrollment(engine, references, target, embeddings, threshold, checkpoint)
+    elif enhanced:
         from .speaker_enhanced import EnhancedEnrollment
 
         profile = EnhancedEnrollment(engine, references, target, embeddings, threshold, checkpoint)

@@ -28,6 +28,20 @@ def _bounds(a, b, count, samples):
     return [start, end]
 
 
+def _motion(core, active, contrast, width, min_change):
+    # Compare normalized spectra 32 ms apart. A sustained vowel or a group of
+    # harmonics can be strong and wide enough, yet repeat the same spectral shape.
+    profile = core / (core.sum(axis=1, keepdims=True) + 1e-20)
+    change = np.abs(profile[2:] - profile[:-2]).sum(axis=1)
+    # Even the harmonics that fail the shape gate can expose a steady pitch.
+    salient = active | (contrast >= 10 ** (_PEAK_DB / 10))
+    stationary = (change < min_change) & salient[2:] & salient[:-2]
+    # Include three neighboring starting positions at each edge in the veto.
+    moving = _counts(np.pad(stationary, 3), width + 4) == 0
+    varying = np.lib.stride_tricks.sliding_window_view(change, width - 2).max(axis=1) >= 0.60
+    return moving & varying
+
+
 def _candidates(core, floor, anchor, active, contrast):
     # Three supporting windows out of four, or two with twice the dB contrast.
     strong = anchor & (contrast >= 10 ** (_PEAK_DB / 10))
@@ -38,13 +52,7 @@ def _candidates(core, floor, anchor, active, contrast):
     # Allow one weak boundary window, but reject an isolated spike.
     envelope = np.sort(np.lib.stride_tricks.sliding_window_view(floor, 4), axis=1)
     seed &= envelope[:, 1] >= 0.16 * envelope[:, -1]
-    # Compare normalized spectra 32 ms apart. A sustained vowel or a group of
-    # harmonics can be strong and wide enough, yet repeat the same spectral shape.
-    profile = core / (core.sum(axis=1, keepdims=True) + 1e-20)
-    change = np.abs(profile[2:] - profile[:-2]).sum(axis=1)
-    seed &= np.maximum(change[:-1], change[1:]) >= 0.60
-    stationary = (change < 0.35) & active[2:] & active[:-2]
-    seed &= _counts(np.pad(stationary, 3), 8) == 0
+    seed &= _motion(core, active, contrast, 4, 0.35)
     return seed
 
 
@@ -61,7 +69,7 @@ def _confirmed(marked, support, contrast, samples):
     return intervals, peak
 
 
-def _localize(intervals, samples, support, contrast, floor, shape, texture, clipped):
+def _localize(intervals, samples, support, contrast, floor, shape, texture, clipped, total):
     """Recover masked parts of recurring bursts only in clips with a confirmed detection."""
     confirmed = np.zeros_like(support)
     for start, end in intervals:
@@ -74,20 +82,32 @@ def _localize(intervals, samples, support, contrast, floor, shape, texture, clip
     # burst never becomes a reference for another one.
     reference = np.median(floor[confirmed & support])
     relative = floor / reference
-    similar = (relative >= 0.20) & (relative <= 5) & (contrast > 0.25) & (shape > 0.03) & (texture > 0.001) & ~clipped
+    # With a very low in-band floor, a little speech can dominate both sidebands.
+    # Relax the local search only after a burst at this level has been confirmed.
+    weak = reference * 24 <= total * 0.006
+    ceiling, isolation, flatness, max_gap = (6, 0.18, 0.02, 5) if weak else (5, 0.25, 0.03, 3)
+    similar = (
+        (relative >= 0.20)
+        & (relative <= ceiling)
+        & (contrast > isolation)
+        & (shape > flatness)
+        & (texture > 0.001)
+        & ~clipped
+    )
     marked = confirmed | (np.convolve(similar, np.ones(5, dtype=np.int8), mode="same") >= 2)
-    # Bridge up to 48 ms of speech masking, but preserve gaps where the band falls quiet.
+    # Bridge 48 ms of masking (80 ms for weak noise), but preserve quiet gaps.
     for a, b in _runs(~marked):
-        if a > 0 and b < len(marked) and b - a <= 3 and np.all(relative[a:b] >= 0.05):
+        if a > 0 and b < len(marked) and b - a <= max_gap and np.all(relative[a:b] >= 0.05):
             marked[a:b] = True
 
     # A separate, weaker interval still needs its own contrast and texture evidence.
-    evidence = similar & (relative >= 0.25) & (relative <= 4) & (shape > 0.07) & (texture > 0.01)
+    min_shape, min_texture, low, high = (0.056, 0.008, 2, 4) if weak else (0.07, 0.01, 3, 6)
+    evidence = similar & (relative >= 0.25) & (relative <= 4) & (shape > min_shape) & (texture > min_texture)
     localized = []
     for a, b in _runs(marked):
         if not confirmed[a:b].any():
             values = contrast[a:b][evidence[a:b]]
-            if b - a < 4 or (np.count_nonzero(values > 3) < 3 and np.count_nonzero(values >= 6) < 2):
+            if b - a < 4 or (np.count_nonzero(values > low) < 3 and np.count_nonzero(values >= high) < 2):
                 continue
         # The five-frame vote can overhang a quiet boundary by a hop on either side.
         if relative[a] < 0.20:
@@ -134,9 +154,10 @@ def detect(audio: np.ndarray) -> dict | None:
     texture = floor / np.maximum(core.max(axis=1), 1e-18)
     clipped = (np.abs(frames) > 0.999).sum(axis=1) > 1
     anchor = active & (contrast > 10 ** (_CONTRAST_DB / 10)) & (shape > 0.085) & (texture > 0.018) & ~clipped
+    # A voiced resonance can occupy much of the clip power. Require a more
+    # isolated band to accept such a strong window as evidence of noise.
+    anchor &= (floor * core.shape[1] < total * 0.25) | (contrast >= 10**2.5)
     seed = _candidates(core, floor, anchor, active, contrast)
-    if not seed.any():
-        return None
 
     # Extend a confirmed region by at most three active steps on either side.
     marked = np.convolve(seed, np.ones(4, dtype=np.int8)) > 0
@@ -144,9 +165,24 @@ def detect(audio: np.ndarray) -> dict | None:
     for _ in range(3):
         marked |= active & (np.r_[False, marked[:-1]] | np.r_[marked[1:], False])
     intervals, peak = _confirmed(marked, support, contrast, len(audio))
+    rule = f"先找至少有 {_MIN_ANCHORS} 个有效窗或峰值达到 {_PEAK_DB:g} dB 的区间，"
     if not intervals:
-        return None
-    intervals = _localize(intervals, len(audio), support, contrast, floor, shape, texture, clipped)
+        # A weak burst may surface for just a few frames between syllables.
+        # Require a flatter, less peaky spectrum than on the normal path.
+        weak = active & (floor * core.shape[1] < total * 0.025) & (texture >= 0.065) & (contrast >= 6) & (shape >= 0.15)
+        weak &= ~clipped
+        seed = _counts(weak, 5) >= 3
+        if not seed.any():
+            return None
+        seed &= _motion(core, active, contrast, 5, 0.50)
+        marked = np.convolve(seed, np.ones(5, dtype=np.int8)) > 0
+        support = marked & weak
+        if not np.any(support & (contrast > 10 ** (_CONTRAST_DB / 10))):
+            return None
+        intervals = [_bounds(a, b, len(marked), len(audio)) for a, b in _runs(marked)]
+        peak = float(contrast[support].max())
+        rule = "弱信号先找 5 个窗中至少有 3 个窗呈平坦谱且带内功率突出的区间，"
+    intervals = _localize(intervals, len(audio), support, contrast, floor, shape, texture, clipped, total)
     peak_db = 10 * np.log10(peak)
     return {
         "intervals": intervals,
@@ -154,7 +190,7 @@ def detect(audio: np.ndarray) -> dict | None:
         "threshold": _CONTRAST_DB,
         "reason": (
             f"疑似 900–1500 Hz 窄带噪声 {len(intervals)} 处，带内低四分位功率最高比两侧频带高 {peak_db:.1f} dB"
-            f"（阈值 {_CONTRAST_DB:g} dB）。先找至少有 {_MIN_ANCHORS} 个有效窗或峰值达到 {_PEAK_DB:g} dB 的区间，"
+            f"（阈值 {_CONTRAST_DB:g} dB）。{rule}"
             "再按本句相近的带内功率补查其他疑点。"
             "人声共振也可能触发，请试听核对"
         ),

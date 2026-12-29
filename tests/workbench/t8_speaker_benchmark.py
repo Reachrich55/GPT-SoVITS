@@ -36,18 +36,19 @@ def hashes():
     return versions
 
 
-def challenge(folder):
+def challenge(folder, *, seeds=SEEDS, center_ms=750, conditions=None):
     # Validate the SHA of every clean recording via the previous protocol.
     dry = [(label, x) for label, case, x in t7.blind_cases(folder) if case == "dry"]
     split = json.loads((folder / "voices.json").read_bytes())["split"]
     cases = []
     for i, (label, clip) in enumerate(dry):
         cases.append((label, "dry", clip))
-        start = (len(clip) - 24000) // 2
-        cases.append((label, "center750", clip[start : start + 24000]))
-        white = np.random.default_rng(SEEDS[split] + i).standard_normal(len(clip))
+        size = 32 * center_ms
+        start = (len(clip) - size) // 2
+        cases.append((label, f"center{center_ms}", clip[start : start + size]))
+        white = np.random.default_rng(seeds[split] + i).standard_normal(len(clip))
         white *= np.linalg.norm(clip.astype(float)) / np.linalg.norm(white)
-        for rate, snr, ms in (
+        for rate, snr, ms in conditions or (
             (93, 12, 600),
             (107, 12, 600),
             (94, 9, 500),

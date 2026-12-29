@@ -37,8 +37,9 @@ def assess(project, args, cancel, progress, paths, temp):
         robust = args.get("robust", False)
         adaptive = args.get("adaptive", False)
         enhanced = args.get("enhanced", False)
-        speaker.validate_recheck(robust, adaptive, enhanced)
-        modes = {"robust": robust, "adaptive": adaptive, "enhanced": enhanced}
+        slow = args.get("slow", False)
+        speaker.validate_recheck(robust, adaptive, enhanced, slow)
+        modes = {"robust": robust, "adaptive": adaptive, "enhanced": enhanced, "slow": slow}
         params = {"threshold": args["threshold"], "references": len(paths), **modes}
         clips = _decode(paths, temp, cancel, lambda f, m: progress(f * 0.1, m))
         results = speaker.verify(
@@ -56,6 +57,7 @@ def assess(project, args, cancel, progress, paths, temp):
             info["robust_enabled"] = robust
             info["adaptive_enabled"] = adaptive
             info["enhanced_enabled"] = enhanced
+            info["slow_enabled"] = slow
     elif kind == "overlap":
         params = {}
         results = overlap.detect(project.samples, intervals, cancel=cancel, progress=progress)

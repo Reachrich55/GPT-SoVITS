@@ -61,6 +61,9 @@ def main():
         "narrowband",
         "narrowband_t8",
         "speaker_t8",
+        "breath_t9",
+        "narrowband_t9",
+        "speaker_t9",
     ):
         tests = unittest.defaultTestLoader.discover(str(TESTS), pattern=f"test_{group}.py")
         if not tests.countTestCases():

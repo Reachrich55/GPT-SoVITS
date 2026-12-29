@@ -133,6 +133,16 @@ def check(module, audio, intervals, refs, threshold, options=None):
             raise ValueError("T7 自适应复算未开启")
         if bool(row.get("enhanced_enabled")) != bool(extra.get("enhanced")):
             raise ValueError("T8 复算模式不一致")
+        if bool(row.get("slow_enabled")) != bool(extra.get("slow")):
+            raise ValueError("T9 极短句模式不一致")
+        if row.get("adaptive_profile") == "slow" and (
+            not row.get("slow_enabled")
+            or row["raw_match"]
+            or not row["match"]
+            or row["score"] <= max(0.62 if row["robust_rates"] == [106, 107] else 0.60, threshold)
+            or not row["review_hint"]
+        ):
+            raise ValueError("极短句复算未满足确认要求")
         if (row["robust_status"] == "guarded") != (row["raw_match"] and not row["match"]):
             raise ValueError("临界复核与原声判定不一致")
     return rows, elapsed
@@ -149,6 +159,9 @@ def count(c, same, row):
     c["extra_attempts"] += int(row["robust_attempts"])
     c["reference_attempts"] += int(row.get("adaptive_reference_attempts", 0))
     c["mixed_profile"] += int(row.get("adaptive_profile") == "mixed")
+    if row.get("slow_enabled"):
+        c["slow_adjusted"] += int(row["adaptive_profile"] == "slow")
+        c["slow_attempts"] += row["slow_attempts"]
 
 
 def paired(modules, refs, cases, options=None):

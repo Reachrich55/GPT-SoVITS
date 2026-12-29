@@ -1,13 +1,14 @@
 # Run from PowerShell 7 in the feature worktree after make_t3_voices.ps1.
 # Use a fresh directory on every run. The T3 enrollment and test files are read-only.
-param([switch]$Confirmation)
+param([switch]$Confirmation, [ValidateCount(6, 6)][string[]]$T9Sentences)
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../..")).Path
 if ((Get-Location).Path -ne $root) { throw "Run from the workbench root." }
 $data = (Resolve-Path -LiteralPath (Join-Path $root ".workbench-data/tests")).Path
 $python = Join-Path $root ".venv/Scripts/python.exe"
-$name = "t8-voices-" + [Guid]::NewGuid().ToString("N")
+$prefix = if ($T9Sentences) { "t9-voices-" } else { "t8-voices-" }
+$name = $prefix + [Guid]::NewGuid().ToString("N")
 $folder = (New-Item -ItemType Directory -Path (Join-Path $data $name)).FullName
 $rawDir = (New-Item -ItemType Directory -Path (Join-Path $folder "raw")).FullName
 # The second set is reserved for a separate confirmation pass.
@@ -32,6 +33,8 @@ if ($Confirmation) {
         "刚推开院子里的那扇木门，我们就闻到了桂花的香味。"
     )
 }
+# Reuse the same voices, rates, trimming and manifest for the independent T9 text.
+if ($T9Sentences) { $sentences = $T9Sentences }
 $voice = New-Object -ComObject SAPI.SpVoice
 $available = $voice.GetVoices("Language=804","")
 $selected = $null
