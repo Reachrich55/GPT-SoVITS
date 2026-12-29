@@ -511,7 +511,7 @@ td:nth-child(2) {
   white-space: nowrap;
 }
 td:nth-child(3) {
-  width: 48%;
+  width: 38%;
   overflow-wrap: anywhere;
 }
 td:nth-child(3) small {
@@ -781,6 +781,9 @@ dialog #toast {
   }
 }
 @media (max-width: 480px) {
+  .analysis-choices {
+    grid-template-columns: repeat(2, 1fr);
+  }
   .logo {
     font-size: 0;
   }
@@ -799,4 +802,118 @@ dialog #toast {
   .timeline .spacer {
     display: none;
   }
+}
+#importDialog {
+  width: min(94%, 612px);
+}
+#importDialog .clean-choices {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
+}
+#ocrHint {
+  margin-bottom: 0;
+}
+#create {
+  margin-top: 4px;
+}
+.ocr-region,
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (min-width: 530px) {
+  .ocr-region {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ocr-region:has(#sampleInterval:not([hidden])) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+#sortRisk {
+  font: inherit;
+  color: var(--blue);
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.score {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 36px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 5px;
+  border-radius: 6px;
+  color: #43566d;
+  background: #edf1f5;
+}
+.urgent {
+  color: #97452a;
+}
+.score.urgent {
+  background: #ffebdf;
+}
+.triage {
+  padding: 10px 0 2px;
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  font-size: 13px;
+}
+.triage summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.triage .flex {
+  justify-content: space-between;
+  margin-top: 7px;
+}
+.triage select {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.triage small,
+.stat small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.stat {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8fafb;
+  font-size: 13px;
+}
+.stat b {
+  display: block;
+  color: var(--blue);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.decision-bar {
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  margin: 10px 0;
+  border-radius: 6px;
+}
+.decision-bar .keep {
+  background: #1b9883;
+}
+.decision-bar .pending {
+  background: #a0b3c6;
+}
+.decision-bar .exclude {
+  background: #e08d65;
+}
+#reviewStats td,
+#reviewStats th {
+  font: inherit;
+  width: auto;
+  text-align: right;
+  padding: 6px;
+}
+#reviewStats :is(td, th):first-child {
+  text-align: left;
 }

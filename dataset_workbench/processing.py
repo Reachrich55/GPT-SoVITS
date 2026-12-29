@@ -7,7 +7,7 @@ import time
 import wave
 from pathlib import Path
 
-from . import cleaning, media
+from . import cleaning, denoise, media
 from .assessment import assess
 from .project import Project, identifier, json_bytes
 from .proposals import propose
@@ -36,7 +36,9 @@ class Preview:
                 type(args[k]) is not bool for k in ("separation", "dereverb", "reference_only")
             ):
                 raise ValueError("请核对音轨和净化选项")
-            if not (args["separation"] or args["dereverb"]):
+            if type(args.get("denoise", False)) is not bool:
+                raise ValueError("请核对深度降噪选项")
+            if not (args["separation"] or args["dereverb"] or args.get("denoise") or args.get("ocr")):
                 raise ValueError("未选择净化步骤，请直接创建工程")
             self.temporary = tempfile.TemporaryDirectory(dir=workspace.temp, prefix="clean-")
             self.raw = Path(self.temporary.name) / "original.wav"
@@ -74,6 +76,10 @@ class Preview:
 
     def _prepare_clean(self):
         args = self.args
+        base = 0.48 if args.get("ocr") else 0.08
+        enhanced = args.get("denoise", False)
+        use_t2 = args["separation"] or args["dereverb"]
+        mid = base + (0.98 - base) / 2 if enhanced else 0.98
         self._progress(0.02, "读取原始音轨和字幕")
         self.info = media.prepare(
             self.source,
@@ -82,20 +88,50 @@ class Preview:
             audio_index=args["audio_index"],
             subtitle_index=args.get("subtitle_index"),
             offset_ms=args["offset_ms"],
+            ocr_options=args.get("ocr"),
+            progress=lambda f, m: self._progress(0.02 + (base - 0.02) * f, m),
             cancel=self.cancel,
         )
         frames = self.info["frames"]
-        self._progress(0.08, "检查净化选项")
-        stats = cleaning.process(
-            self.source,
-            args["audio_index"],
-            self.clean,
-            frames,
-            separation=args["separation"],
-            dereverb=args["dereverb"],
-            cancel=self.cancel,
-            progress=lambda f, m: self._progress(0.08 + 0.9 * f, m),
-        )
+        self._progress(base, "检查音轨和净化选项")
+        if use_t2:
+            stats = cleaning.process(
+                self.source,
+                args["audio_index"],
+                self.clean,
+                frames,
+                separation=args["separation"],
+                dereverb=args["dereverb"],
+                cancel=self.cancel,
+                progress=lambda f, m: self._progress(base + (mid - base) * f, m),
+            )
+        else:
+            self.clean = self.raw
+            stats = {
+                "audio_index": args["audio_index"],
+                "frames": frames,
+                "sample_rate": 32000,
+                "warnings": [],
+                "seconds": 0.0,
+                "separation": {"status": "not_run"},
+                "dereverb": {"status": "not_run"},
+            }
+        stats["denoise"] = {"status": "not_run"}
+        if enhanced:
+            start = mid if use_t2 else base
+            target = self.raw.with_name("denoised.wav")
+            step = denoise.process(
+                self.clean,
+                target,
+                cancel=self.cancel,
+                progress=lambda f, m: self._progress(start + (0.98 - start) * f, m),
+            )
+            if step["status"] != "done" or step["frames"] != frames:
+                raise ValueError("深度降噪未成功或帧数不匹配")
+            stats["denoise"] = step
+            stats["seconds"] += step["seconds"]
+            stats["warnings"].extend(step.get("warnings", []))
+            self.clean = target
         if stats["audio_index"] != self.info["source"]["audio"]["index"]:
             raise ValueError("处理音轨与导入选择不一致")
         with wave.open(str(self.clean), "rb") as audio:
@@ -106,7 +142,16 @@ class Preview:
                 raise ValueError("净化结果不完整")
         self.info["source"]["cleaning"] = stats
         self.info["warnings"].extend(stats["warnings"])
-        return {"frames": frames, "stats": stats, "warnings": self.info["warnings"], "count": 1}
+        return {
+            "frames": frames,
+            "stats": stats,
+            "warnings": self.info["warnings"],
+            "count": 1,
+            "compare": bool(enhanced or use_t2),
+            "ocr": self.info["source"].get("ocr"),
+            "reference_only": args["reference_only"],
+            "events": self.info["events"] if args.get("ocr") else [],
+        }
 
     def _run(self):
         try:

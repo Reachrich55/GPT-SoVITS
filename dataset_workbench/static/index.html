@@ -9,6 +9,7 @@
     <script src="/app.js" defer></script>
     <script src="/processing.js" defer></script>
     <script src="/assessment.js" defer></script>
+    <script src="/review.js" defer></script>
   </head>
   <body>
     <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
@@ -67,6 +68,7 @@
         <button id="align" class="save" hidden>字幕对齐</button>
         <button id="draft" class="save" hidden>分段与识别</button>
         <button id="analyze" class="save">语音分析</button>
+        <button id="statistics">复核统计</button>
         <button id="history">修订记录</button
         ><button id="undo">
           <svg><use href="#undo-icon" /></svg>撤销
@@ -99,6 +101,14 @@
             <button id="add">＋ 添加句子</button>
           </div>
           <div class="filters flex">
+            <select id="riskFilter" aria-label="风险优先级">
+              <option value="">全部风险</option>
+              <option value="high">优先复核 ≥ 50</option>
+              <option value="low">低于 50 分</option>
+              <option value="unrated">未反馈</option>
+              <option value="fp">误报</option>
+              <option value="fn">漏报</option>
+            </select>
             <select id="state" aria-label="审核状态">
               <option value="">全部状态</option>
               <option value="pending">待复核</option>
@@ -120,6 +130,11 @@
                   <th>#</th>
                   <th>时间段</th>
                   <th>角色与台词</th>
+                  <th>
+                    <button id="sortRisk" aria-pressed="false" title="按风险从高到低排列，再点还原时间顺序">
+                      风险 ↕
+                    </button>
+                  </th>
                   <th>异常</th>
                   <th>审核</th>
                 </tr>
@@ -171,6 +186,21 @@
             </select>
           </label>
           <div id="issues"></div>
+          <section class="triage">
+            <details>
+              <summary id="riskTitle"></summary>
+              <div id="factors" class="muted"></div>
+            </details>
+            <div class="flex">
+              <label for="feedback">本句质检反馈</label>
+              <select id="feedback">
+                <option value="">未反馈</option>
+                <option value="issue">确有问题</option>
+                <option value="clear">无问题</option>
+              </select>
+            </div>
+            <small id="feedbackNote"></small>
+          </section>
           <div class="decisions">
             <button id="keep">✓ 保留</button><button id="pending">待复核</button
             ><button id="exclude">× 排除</button>
@@ -196,13 +226,28 @@
         <audio id="player" controls hidden></audio>
         <fieldset id="cleanOptions">
           <legend>人声净化 · 可选</legend>
-          <div class="pair">
+          <div class="clean-choices">
             <label class="toggle"><input type="checkbox" id="separation" disabled />分离人声 · MDX</label>
             <label class="toggle"><input type="checkbox" id="dereverb" disabled />去混响 · WPE</label>
+            <label class="toggle"><input type="checkbox" id="denoise" disabled />深度降噪 · DPDFNet</label>
           </div>
           <div id="cleanHint" class="muted">不勾选即保留原声。</div>
+          <div class="muted" id="denoiseHint"></div>
         </fieldset>
         <label>字幕来源<select id="subtitleIndex"></select></label>
+        <fieldset id="ocrSettings" hidden disabled>
+          <legend>中英文 OCR · 画面区域</legend>
+          <div class="ocr-region">
+            <label>左边界 %<input id="roiLeft" type="number" min="0" max="99" value="0" required /></label>
+            <label>上边界 %<input id="roiTop" type="number" min="0" max="99" value="70" required /></label>
+            <label>右边界 %<input id="roiRight" type="number" min="1" max="100" value="100" required /></label>
+            <label>下边界 %<input id="roiBottom" type="number" min="1" max="100" value="100" required /></label>
+            <label id="sampleInterval"
+              >间隔 · 毫秒<input id="intervalMs" type="number" min="100" max="2000" value="200" required
+            /></label>
+          </div>
+          <p class="muted" id="ocrHint"></p>
+        </fieldset>
         <label id="subInput" hidden
           >外挂字幕 · UTF-8 或 UTF-16<input id="subtitle" type="file" accept=".srt,.ass,.ssa,.vtt"
         /></label>

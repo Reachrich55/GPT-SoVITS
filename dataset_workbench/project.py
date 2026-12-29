@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import media
+from . import media, review
 from .export import LANGUAGES, RATE
 from .quality import DEFAULT_THRESHOLDS, analyze
 
@@ -165,7 +165,7 @@ def _initialize(info, pid, directory, speaker, language, reference_only):
 
 
 def _snapshot(segments):
-    return [{k: v for k, v in seg.items() if k not in ("metrics", "flags")} for seg in segments]
+    return [{k: v for k, v in seg.items() if k not in ("metrics", "flags", "risk")} for seg in segments]
 
 
 def _bounds(start, end, frames):
@@ -175,6 +175,11 @@ def _bounds(start, end, frames):
 
 def _record(data, action, before, after, **extra):
     if action != "undo":
+        previous = {s["id"]: s for s in before}
+        for row in after:
+            original = previous.get(row["id"], {})
+            if action in ("split", "merge") or any(row[k] != original.get(k) for k in EDITABLE):
+                row.pop("feedback", None)
         data["undo"].append(len(data["history"]))
     data["history"].append(
         {"action": action, "at": now(), "before": _snapshot(before), "after": _snapshot(after), **extra}
@@ -190,6 +195,12 @@ def _change(data, request):
     segments = data["segments"]
     frames = data["master"]["frames"]
     before, after = [], []
+    timing = {}
+    if "active_ms" in request:
+        ms = request["active_ms"]
+        if action not in ("feedback", "review") or type(ms) is not int or not 0 <= ms <= 86_400_000:
+            raise ValueError("复核计时无效")
+        timing["active_ms"] = ms
     if action == "undo":
         if not data["undo"]:
             raise ValueError("没有可撤销的操作")
@@ -215,6 +226,8 @@ def _change(data, request):
             if request["review"] not in ("pending", "keep", "exclude"):
                 raise ValueError("无效的审核状态")
             row["review"] = request["review"]
+        elif action == "feedback":
+            review.annotate(row, request["label"])
         elif action == "music_review":
             status = request["status"]
             if status not in ("present", "absent", "not_run"):
@@ -239,6 +252,8 @@ def _change(data, request):
                 row["boundary_locked"] = True
             if row["text"] != before[0]["text"]:
                 row["text_edited"] = True
+                if "ocr_confidence" in row:
+                    row["ocr_replaced"] = True
             if row != before[0]:
                 row["review"] = "pending"
         elif action == "restore":
@@ -257,6 +272,8 @@ def _change(data, request):
             ]:
                 raise ValueError("切点或语种已改变，请按当前区间重新识别")
             row.update(text=row["asr"], text_edited=True, review="pending")
+            if "ocr_confidence" in row:
+                row["ocr_replaced"] = True
         elif action == "split":
             at = request["at"]
             if type(at) is not int or not row["start"] < at < row["end"]:
@@ -279,6 +296,8 @@ def _change(data, request):
             before.append(other)
             joiner = " " if row["language"] == "EN" else ""
             origins = list(dict.fromkeys(row["source_ids"] + other["source_ids"]))
+            if "ocr_confidence" in other and not other.get("ocr_replaced"):
+                row.pop("ocr_replaced", None)
             row.update(boundary_locked=True, text_edited=True, asr=None)
             row.pop("asr_info", None)
             row.pop("alignment", None)
@@ -301,7 +320,7 @@ def _change(data, request):
         for part in after:
             for key in ("forced_info", "speaker_info", "overlap_info", "music_info"):
                 part.pop(key, None)
-    return _record(data, action, before, after)
+    return _record(data, action, before, after, **timing)
 
 
 def _status_summary(statuses):
@@ -316,6 +335,7 @@ class Project:
     def __init__(self, directory, data):
         self.directory = directory
         self.samples = _samples(directory, data["master"])
+        self._broadband = {}
         self.data = data
         self._recheck(data)
 
@@ -324,6 +344,13 @@ class Project:
         # Also handle rows resurrected by undoing a T1 operation in T2.
         asr_statuses = set()
         for row in data["segments"]:
+            scores = [
+                data["cues"][cid]["confidence"]
+                for cid in row["source_ids"]
+                if "confidence" in data["cues"].get(cid, {})
+            ]
+            if scores:
+                row["ocr_confidence"] = min(scores)
             if (
                 "boundary_locked" not in row
                 and row["source"] in ("manual", "merge")
@@ -368,6 +395,8 @@ class Project:
                 ):
                     row.pop(key)
         data["checks"]["asr"] = _status_summary(asr_statuses)
+        data["checks"]["ocr"] = "done" if data["source"].get("ocr") else "not_run"
+        data["checks"]["denoise"] = data["source"].get("cleaning", {}).get("denoise", {}).get("status", "not_run")
         data["checks"]["music_review"] = _status_summary(
             {"done" if s.get("music_info") else "not_run" for s in data["segments"]}
         )
@@ -375,7 +404,13 @@ class Project:
             statuses = {s.get(check + "_info", {}).get("status", "not_run") for s in data["segments"]}
             data["checks"][check] = _status_summary(statuses)
         data["segments"].sort(key=lambda s: (s["start"], s["end"], s["id"]))
-        analyze(data, self.samples)
+        # The master is immutable. Reuse the FFT result only for identical sample bounds.
+        analyze(data, self.samples, broadband_cache=self._broadband)
+        self._broadband = {
+            (s["start"], s["end"]): self._broadband[(s["start"], s["end"])]
+            for s in data["segments"]
+            if (s["start"], s["end"]) in self._broadband
+        }
 
     @classmethod
     def create(
@@ -453,7 +488,7 @@ class Project:
     def _commit(self, candidate, action):
         candidate["revision"] += 1
         candidate["updated"] = now()
-        if action != "review":
+        if action not in ("review", "feedback"):
             self._recheck(candidate)
             current = {r["id"]: r for r in candidate["segments"]}
             entry = candidate["history"][-1]
@@ -467,6 +502,7 @@ class Project:
         return {
             **{k: v for k, v in self.data.items() if k not in ("history", "undo", "cues")},
             "can_undo": bool(self.data["undo"]),
+            "review_stats": review.summary(self.data),
             "has_cues": bool(self.data["cues"]),
             "can_draft": self.can_draft(),
             "directory": str(self.directory),
@@ -483,6 +519,7 @@ class Project:
             and not row.get("text_edited")
             and not row.get("boundary_locked")
             and not row.get("asr_info")
+            and not row.get("feedback")
             and row["review"] == "pending"
             and row["start"] == 0
             and row["end"] == len(self.samples)

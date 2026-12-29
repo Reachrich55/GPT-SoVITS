@@ -4,6 +4,8 @@ import math
 
 import numpy as np
 
+from . import review
+from .broadband import strong_broadband
 from .export import RATE, field_errors
 
 DEFAULT_THRESHOLDS = {
@@ -23,7 +25,7 @@ def _flag(segment, kind, reason, value, threshold, interval=None):
     )
 
 
-def _check_audio(segment, samples, limits):
+def _check_audio(segment, samples, limits, broadband_cache):
     start, end = segment["start"], segment["end"]
     peak = clipped = 0
     energy = 0.0
@@ -56,6 +58,10 @@ def _check_audio(segment, samples, limits):
     count = limits["clip_samples"]
     if clipped >= count:
         _flag(segment, "clipping", f"疑似削波，{clipped} 个采样点达到 PCM16 满幅，阈值 {count} 点", clipped, count)
+    if (start, end) not in broadband_cache:
+        broadband_cache[start, end] = strong_broadband(samples[start:end])
+    if broadband_cache[start, end]:
+        _flag(segment, "broadband", "疑似强宽带噪声，至少一半有效抽样窗呈宽频平坦谱，请试听核对", True, "≥50%")
     limit = limits["edge_silence_ms"]
     for label, a, b in (("句首", start, first), ("句尾", last, end)):
         ms = (b - a) / _SAMPLES_PER_MS
@@ -92,7 +98,7 @@ def _check_overlaps(segments):
             i += 1
 
 
-def analyze(project: dict, samples: np.ndarray) -> None:
+def analyze(project: dict, samples: np.ndarray, *, broadband_cache=None) -> None:
     """Refresh flags and metrics in place. Preserve manual decisions, source data and order."""
     if samples.ndim != 1 or samples.dtype != np.int16:
         raise ValueError("质检需要单声道 PCM16 母带")
@@ -107,12 +113,17 @@ def analyze(project: dict, samples: np.ndarray) -> None:
     ):
         raise ValueError("质检阈值无效，请检查时长范围、静音长度、低电平和满幅样本数")
 
+    if broadband_cache is None:
+        broadband_cache = {}
     valid = []
     for segment in project["segments"]:
         segment["flags"] = []
         segment["metrics"] = {}
         start, end = segment["start"], segment["end"]
         text = segment.get("text")
+        confidence = segment.get("ocr_confidence")
+        if confidence is not None and confidence < review.OCR_MIN and not segment.get("ocr_replaced"):
+            _flag(segment, "ocr_low", f"OCR 置信度 {confidence:.1%}，请核对字幕", confidence, review.OCR_MIN)
         result = segment.get("asr_info")
         if result:
             status = result["status"]
@@ -177,5 +188,7 @@ def analyze(project: dict, samples: np.ndarray) -> None:
             _flag(segment, "short", f"时长 {ms:g} ms，短于 {low:g} ms", ms, low)
         if ms > high:
             _flag(segment, "long", f"时长 {ms:g} ms，长于 {high:g} ms", ms, high)
-        _check_audio(segment, samples, limits)
+        _check_audio(segment, samples, limits, broadband_cache)
     _check_overlaps(valid)
+    for segment in project["segments"]:
+        segment["risk"] = review.score(segment)

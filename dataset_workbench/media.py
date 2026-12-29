@@ -102,18 +102,18 @@ def probe(source: Path) -> dict:
                     "channels": wav.getnchannels(),
                     "duration": str(wav.getnframes() / rate),
                 }
-                return {"audio": [track], "subtitles": [], "start_time": "0", "pcm": True}
+                return {"audio": [track], "subtitles": [], "video": [], "start_time": "0", "pcm": True}
         except (wave.Error, EOFError):
             pass  # Let FFmpeg handle non-PCM or extensible headers.
     fields = (
-        "stream=index,codec_type,codec_name,start_pts,time_base,start_time,duration,duration_ts,channels,sample_rate:"
-        "stream_tags=title,language:stream_disposition=default:format=start_time,format_name"
+        "stream=index,codec_type,codec_name,start_pts,time_base,start_time,duration,duration_ts,channels,sample_rate,width,height:"
+        "stream_tags=title,language:stream_disposition=default,attached_pic:format=start_time,format_name"
     )
     data = json.loads(_run("ffprobe", source, "-show_entries", fields, "-of", "json"))
-    info = {"audio": [], "subtitles": [], "start_time": data.get("format", {}).get("start_time")}
+    info = {"audio": [], "subtitles": [], "video": [], "start_time": data.get("format", {}).get("start_time")}
     for stream in data.get("streams", []):
         kind = stream["codec_type"]
-        if kind not in ("audio", "subtitle"):
+        if kind not in ("audio", "subtitle", "video"):
             continue
         tags = stream.get("tags", {})
         track = {key: stream.get(key) for key in ("index", "start_pts", "time_base", "start_time", "duration")}
@@ -123,7 +123,11 @@ def probe(source: Path) -> dict:
             language=tags.get("language", ""),
             default=bool(stream.get("disposition", {}).get("default")),
         )
-        if kind == "audio":
+        if kind == "video":
+            if not stream.get("disposition", {}).get("attached_pic"):
+                track.update(width=stream.get("width"), height=stream.get("height"))
+                info["video"].append(track)
+        elif kind == "audio":
             track.update(channels=stream.get("channels"), sample_rate=int(stream.get("sample_rate", 0)))
             # The decoder removes leading AAC priming. The last decoded block
             # can still contain padding beyond the MP4 track's playable span.
@@ -140,6 +144,7 @@ def probe(source: Path) -> dict:
             info["audio"].append(track)
         else:
             track["supported"] = track["codec"] in _TEXT_CODECS
+            track["bitmap"] = track["codec"] == "hdmv_pgs_subtitle"
             info["subtitles"].append(track)
     if not info["audio"]:
         raise ValueError("文件中没有可用音轨。")
@@ -324,6 +329,8 @@ def prepare(
     subtitle_index: int | None = None,
     offset_ms: int = 0,
     cancel=None,
+    ocr_options=None,
+    progress=None,
 ) -> dict:
     """Create a new master; leave the original and all existing outputs untouched."""
     source = _local(source)
@@ -336,8 +343,8 @@ def prepare(
         audio_start = Fraction(audio["start_time"] or 0)
         if audio["start_time"] is None:
             warnings.append("无法确定音轨起点，按零计算，字幕时间待校准。")
-    if subtitle is not None and subtitle_index is not None:
-        raise ValueError("请在外挂与内封字幕中选择一种来源。")
+    if sum(option is not None for option in (subtitle, subtitle_index, ocr_options)) > 1:
+        raise ValueError("请在外挂、内封文本与 OCR 中选择一种字幕来源。")
     if type(offset_ms) is not int:
         raise ValueError("字幕偏移应为整数毫秒。")
 
@@ -346,7 +353,16 @@ def prepare(
     sub = None
     events = []
     shift = Fraction(offset_ms, 1000) - audio_start
-    if subtitle is not None:
+    ocr_details = {}
+    if ocr_options is not None:
+        from . import subtitle_import
+
+        events, sub, details = subtitle_import.read(
+            source, info, ocr_options, cancel, progress, audio_index=audio["index"]
+        )
+        ocr_details = {"ocr": details}
+        warnings.append("OCR 由画面识别，可能漏字或误读。请核对原语、置信度和时间轴。")
+    elif subtitle is not None:
         subtitle = _local(subtitle)
         fmt = subtitle.suffix[1:].lower()
         sub = {"name": subtitle.name, "kind": "external", "codec": fmt}
@@ -409,5 +425,6 @@ def prepare(
             "offset_ms": offset_ms,
             "container_start": info["start_time"],
             "subtitle_shift_seconds": str(shift) if sub else None,
+            **ocr_details,
         },
     }

@@ -16,7 +16,18 @@ from urllib.parse import unquote
 
 import numpy as np
 
-from . import asr, cleaning, export, forced, media, multilingual, overlap, speaker
+from . import (
+    asr,
+    cleaning,
+    denoise,
+    export,
+    forced,
+    media,
+    multilingual,
+    overlap,
+    speaker,
+    subtitle_import,
+)
 from .processing import Preview
 from .project import Project, identifier, json_bytes
 
@@ -27,18 +38,20 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript"),
     "/processing.js": ("processing.js", "text/javascript"),
     "/assessment.js": ("assessment.js", "text/javascript"),
+    "/review.js": ("review.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
 
 def _demo(root, temp):
-    # Synthetic, amplitude-modulated noise; one silent region and one clipped sample.
+    # Band-limited, amplitude-modulated noise; one silent region and one full-scale sample.
     with tempfile.TemporaryDirectory(dir=temp) as folder:
         source = Path(folder) / "合成样例.wav"
         sub = source.with_suffix(".srt")
         times = np.arange(160000) / 32000
         envelope = (0.6 + 0.3 * np.sin(18 * times)) * np.square(np.sin(9 * times))
         signal = np.random.default_rng(42).uniform(-12500, 12500, len(times)) * envelope
+        signal = np.convolve(signal, [0.25, 0.5, 0.25], mode="same")
         signal[76800:108800] = 0
         signal[126000] = 32767
         with wave.open(str(source), "wb") as f:
@@ -192,6 +205,8 @@ class Workspace:
                 "forced": forced.capability(),
                 "speaker": speaker.capability(),
                 "overlap": overlap.capability(),
+                "ocr": subtitle_import.capability(),
+                "denoise": denoise.capability(),
             }
         if action in ("process", "process_status", "process_audio", "process_cancel", "process_apply"):
             return self._process(action, arg)

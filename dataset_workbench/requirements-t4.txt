@@ -1,0 +1,5 @@
+# Optional offline video/bitmap subtitle decoding and PP-OCRv4 image preprocessing.
+# DPDFNet uses the existing T3 sherpa-onnx and SciPy.
+-r requirements-t3.txt
+av==17.1.0
+Pillow==12.3.0

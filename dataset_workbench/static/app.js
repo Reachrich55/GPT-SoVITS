@@ -27,6 +27,8 @@ const labels = {
   forced_unavailable: "对齐无结果",
   overlap_unavailable: "串音无结果",
   residual_music: "残余音乐",
+  ocr_low: "字幕低置信",
+  broadband: "强宽带噪声",
 };
 const esc = (value) =>
   String(value ?? "").replace(
@@ -150,16 +152,19 @@ click("recent", library);
 click("demo", async () => enter(await api("demo")));
 
 let token = null,
+  trackRequest = 0,
   uploadNumber = 0;
 function discard(id) {
   if (id) api("discard", { token: id }).catch(() => toast("临时副本将在关闭工作台后清理。"));
 }
 function subtitleMode() {
+  configureOCR();
   const external = $("subtitleIndex").value === "file",
     manual = $("subtitleIndex").value === "none";
   $("subInput").hidden = !external;
   $("subtitle").required = external;
   $("alignment").hidden = manual;
+  $("offset").disabled = manual;
   $("refHint").textContent = manual
     ? "创建工程后，点击「分段与识别」可生成带时间的初稿，也可直接手工标注。"
     : $("ref").value === "ref"
@@ -178,6 +183,7 @@ function resetTracks() {
   subtitleMode();
 }
 function clearTrack() {
+  trackRequest++;
   $("player").pause();
   $("player").hidden = true;
   if (trackURL) URL.revokeObjectURL(trackURL);
@@ -239,10 +245,22 @@ $("source").onchange = async () => {
     );
     $("audioIndex").value = (info.audio.find((t) => t.default) || info.audio[0]).index;
     for (const sub of info.subtitles) {
+      if (sub.bitmap) continue;
       const opt = new Option(trackName(sub), sub.index);
       opt.disabled = !sub.supported;
       $("subtitleIndex").add(opt);
     }
+    for (const vid of info.video || [])
+      $("subtitleIndex").add(
+        new Option("硬字幕 OCR · 视频 #" + vid.index + " · " + vid.width + "×" + vid.height, "hard:" + vid.index),
+      );
+    for (const sub of info.subtitles.filter((s) => s.bitmap))
+      $("subtitleIndex").add(
+        new Option(
+          "图形字幕 OCR · PGS #" + sub.index + " " + sub.language + " " + sub.title,
+          "bitmap:" + sub.index,
+        ),
+      );
     $("probeHint").textContent = `找到 ${info.audio.length} 条音轨、${info.subtitles.length} 条内封字幕轨。`;
     $("create").disabled = $("audition").disabled = false;
   } catch (error) {
@@ -252,7 +270,12 @@ $("source").onchange = async () => {
 };
 click("audition", async () => {
   clearTrack();
-  const blob = await api("track", { token, audio_index: +$("audioIndex").value });
+  const request = trackRequest,
+    source = token,
+    audio = $("audioIndex").value;
+  const blob = await api("track", { token: source, audio_index: +audio });
+  if (request !== trackRequest || source !== token || audio !== $("audioIndex").value || !$("importDialog").open)
+    return;
   trackURL = URL.createObjectURL(blob);
   $("player").src = trackURL;
   $("player").hidden = false;
@@ -275,14 +298,16 @@ $("importForm").onsubmit = (e) => {
     $("create").textContent = "正在制作母带…";
     try {
       if (mode === "file") fields.subtitle = (await api("upload", {}, $("subtitle").files[0])).token;
+      else if (mode.includes(":")) fields.ocr = ocrOptions();
       else if (mode !== "none") fields.subtitle_index = +mode;
-      if ($("separation").checked || $("dereverb").checked) {
+      if ($("separation").checked || $("dereverb").checked || $("denoise").checked || fields.ocr) {
         clearTrack();
         await startProcessing({
           ...fields,
           kind: "clean",
           separation: $("separation").checked,
           dereverb: $("dereverb").checked,
+          denoise: $("denoise").checked,
         });
         return;
       }
@@ -326,6 +351,7 @@ function visible() {
     q = $("search").value.trim().toLowerCase();
   return project.segments.filter(
     (s) =>
+      matchesRisk(s) &&
       (!state || s.review === state) &&
       (!role || s.speaker === role) &&
       (!voice || voice === voiceClass(s.speaker_info)) &&
@@ -335,23 +361,33 @@ function visible() {
       (!q || (s.text + " " + s.subtitle).toLowerCase().includes(q)),
   );
 }
-function listRows(scroll = false) {
+function displayedRows() {
   const shown = new Set(visible().map((s) => s.id));
+  const ordered = project.segments.map((s, i) => ({ s, i })).filter(({ s }) => shown.has(s.id));
+  if ($("sortRisk").getAttribute("aria-pressed") === "true")
+    ordered.sort((a, b) => b.s.risk.score - a.s.risk.score);
+  return ordered;
+}
+function listRows(scroll = false) {
+  const ordered = displayedRows();
+  const index = ordered.findIndex(({ s }) => s.id === selected);
+  $("prev").disabled = index <= 0;
+  $("next").disabled = index >= ordered.length - 1;
   const counts = project.segments.filter((s) => s.review === "keep").length;
-  $("totals").textContent = `${shown.size} / ${project.segments.length} 句 · 保留 ${counts}`;
+  $("totals").textContent = `${ordered.length} / ${project.segments.length} 句 · 保留 ${counts}`;
   $("rows").innerHTML =
-    project.segments
-      .map((s, i) => {
-        if (!shown.has(s.id)) return "";
+    ordered
+      .map(({ s, i }) => {
         const badge = s.flags.length
           ? `<span class="badge risk" title="${esc(s.flags.map((f) => f.reason).join(" · "))}">${esc(labels[s.flags[0].type] || "异常")}${s.flags.length > 1 ? " +" + (s.flags.length - 1) : ""}</span>`
           : "—";
         return `<tr tabindex="0" class="${s.id === selected ? "active" : ""}" data-id="${esc(s.id)}">
     <td>${two(i + 1)}</td><td>${clock(s.start)}<br>${clock(s.end)}</td>
     <td><small>${esc(s.speaker)} · ${esc(s.language)}</small>${esc(s.text) || '<span class="muted">待录入</span>'}</td>
+    <td><span class="score ${s.risk.alert ? "urgent" : ""}" title="${esc(factorText(s))}">${esc(s.risk.score)}</span></td>
     <td>${badge}</td><td><span class="badge ${esc(s.review)}">${states[s.review]}</span></td></tr>`;
       })
-      .join("") || '<tr><td colspan="5">无匹配句子，请调整筛选条件。</td></tr>';
+      .join("") || '<tr><td colspan="6">无匹配句子，请调整筛选条件。</td></tr>';
   const tr = $("rows").querySelector(".active");
   if (scroll && tr) {
     const wrap = tr.closest(".table-wrap");
@@ -399,20 +435,21 @@ function render() {
       ? "静音分段"
       : "手工标注";
   $("undo").disabled = !project.can_undo;
-  $("prev").disabled = i === 0;
-  $("next").disabled = $("merge").disabled = i === project.segments.length - 1;
+  $("merge").disabled = i === project.segments.length - 1;
   $("issues").innerHTML =
     s.flags.map((f) => `<div>${esc(f.reason)}</div>`).join("") ||
     '<span class="muted">规则未发现异常，请试听后决定。</span>';
   for (const k in states) $(k).classList.toggle("active", s.review === k);
   renderProcessing(s);
   renderAnalysis(s);
+  renderReview(s);
   pending(false);
   filters();
   listRows(true);
   draw();
 }
 async function enter(p) {
+  resetReview();
   project = p;
   selected = p.segments[0].id;
   $("library").hidden = true;
@@ -475,10 +512,15 @@ $("musicReview").onchange = () =>
 for (const decision in states)
   click(decision, async () => {
     await flush();
-    await mutate("review", { review: decision });
+    await timedDecision("review", { review: decision });
   });
-click("prev", () => select(project.segments[position() - 1].id));
-click("next", () => select(project.segments[position() + 1].id));
+async function navigate(delta) {
+  const ordered = displayedRows();
+  const next = ordered[ordered.findIndex(({ s }) => s.id === selected) + delta];
+  if (next) await select(next.s.id);
+}
+click("prev", () => navigate(-1));
+click("next", () => navigate(1));
 click("split", async () => {
   const text = $("text"),
     pos = Array.from(text.value.slice(0, text.selectionStart)).length;
@@ -737,6 +779,7 @@ click("history", async () => {
     forced: "同语强制对齐",
     adopt: "采用识别文",
     music_review: "残余音乐听审",
+    feedback: "质检反馈",
   };
   const versions = await call("history");
   const describe = (rows) =>

@@ -9,6 +9,8 @@ import tempfile
 import wave
 from pathlib import Path
 
+from . import review
+
 RATE = 32_000
 LANGUAGES = {"ZH", "JA", "EN", "KO", "YUE"}
 _UNSAFE = re.compile(r"[|\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -193,6 +195,10 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                 "speaker_info",
                 "overlap_info",
                 "music_info",
+                "ocr_confidence",
+                "risk_score",
+                "risk_factors",
+                "feedback",
             ]
         )
         for row in project["segments"]:
@@ -216,6 +222,10 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                         json.dumps(row.get(key, {"status": "not_run"}), ensure_ascii=False)
                         for key in ("forced_info", "speaker_info", "overlap_info", "music_info")
                     ),
+                    row.get("ocr_confidence"),
+                    row.get("risk", {}).get("score"),
+                    json.dumps(row.get("risk", {}).get("factors", []), ensure_ascii=False),
+                    json.dumps(row.get("feedback"), ensure_ascii=False),
                 ]
             )
 
@@ -227,6 +237,8 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
         "master": project["master"],
         "source": project.get("source"),
         "checks": checks,
+        "review_stats": review.summary(project),
+        "ocr_events": {k: v for k, v in project.get("cues", {}).items() if "confidence" in v},
         "thresholds": project.get("thresholds", {}),
         "warnings": project.get("warnings", []),
         "annotations": [
@@ -244,6 +256,9 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                     "speaker_info",
                     "overlap_info",
                     "music_info",
+                    "ocr_confidence",
+                    "risk",
+                    "feedback",
                     "reference_only",
                 )
             }

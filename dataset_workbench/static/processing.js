@@ -5,21 +5,58 @@ const inferenceLabels = { done: "已识别", not_run: "未运行", failed: "失�
 let job = null,
   comparisonURL;
 
+let ocrCapability;
 function cleanButton() {
-  $("create").textContent = $("separation").checked || $("dereverb").checked ? "预览净化效果" : "创建工程";
+  const cleaning = $("separation").checked || $("dereverb").checked || $("denoise").checked;
+  $("create").textContent = $("subtitleIndex").value.includes(":")
+    ? cleaning
+      ? "预览 OCR 与净化"
+      : "预览 OCR 字幕"
+    : cleaning
+      ? "预览净化效果"
+      : "创建工程";
 }
-$("separation").onchange = $("dereverb").onchange = cleanButton;
+function configureOCR() {
+  const mode = $("subtitleIndex").value;
+  const bitmap = mode.startsWith("bitmap:");
+  $("ocrSettings").disabled = $("ocrSettings").hidden = !mode.includes(":");
+  $("sampleInterval").hidden = $("intervalMs").disabled = bitmap;
+  $("ocrHint").textContent = ocrCapability?.available
+    ? (bitmap ? "PGS 按图形事件识别，不抽帧。" : "默认识别底部 30%。短字幕可缩短抽帧间隔。") +
+      " 坐标从左上角计算。"
+    : ocrCapability?.reason || "正在检查 OCR 依赖…";
+  cleanButton();
+}
+function ocrOptions() {
+  if (!ocrCapability?.available) throw Error(ocrCapability?.reason || "OCR 未就绪，可改用文本字幕或无字幕路径。");
+  const [kind, index] = $("subtitleIndex").value.split(":");
+  return {
+    kind,
+    index: Number(index),
+    interval_ms: kind === "bitmap" ? 200 : $("intervalMs").valueAsNumber,
+    region: ["roiLeft", "roiTop", "roiRight", "roiBottom"].map((k) => $(k).valueAsNumber),
+  };
+}
+$("separation").onchange = $("dereverb").onchange = $("denoise").onchange = cleanButton;
 async function setupCleaning() {
   cleanButton();
-  const keys = ["separation", "dereverb"];
+  const keys = ["separation", "dereverb", "denoise"];
+  ocrCapability = null;
   for (const key of keys) $(key).disabled = true;
   try {
     const caps = await api("capabilities");
+    ocrCapability = caps.ocr;
+    configureOCR();
+    $("denoiseHint").textContent = caps.denoise.available
+      ? "仅在有底噪时选用。降噪可能削弱尾音，请试听前后效果。"
+      : caps.denoise.reason;
     for (const key of keys) $(key).disabled = !caps[key].available;
-    $("cleanHint").textContent = ["不勾选即保留原声。", ...keys.map((k) => caps[k].reason)]
+    $("cleanHint").textContent = ["不勾选即保留原声。", ...keys.slice(0, 2).map((k) => caps[k].reason)]
       .filter(Boolean)
       .join(" ");
   } catch {
+    ocrCapability = { available: false, reason: "无法查询 OCR，仍可选择文本字幕。" };
+    configureOCR();
     $("cleanHint").textContent = "无法查询可选依赖，仍可直接导入。";
   }
 }
@@ -72,6 +109,8 @@ function renderProcessing(s) {
     "规则质检已运行",
     c.separation === "done" ? "已分离人声" : "未分离人声",
     c.dereverb === "done" ? "已去混响" : "未去混响",
+    c.denoise === "done" ? "已深度降噪" : "未深度降噪",
+    c.ocr === "done" ? "已识别画面字幕" : "",
     c.silence_split === "done" ? "已按静音分段" : "",
     ran ? "识别已运行 " + ran + " 句" : c.asr === "failed" ? "识别失败或为空" : "当前切点识别未运行",
     ...analysisChecks(c),
@@ -176,24 +215,58 @@ function showResult(kind, result) {
         : "记录候选";
   if (clean) {
     const stats = result.stats;
+    const names = { separation: "人声分离", dereverb: "去混响", denoise: "深度降噪" };
+    if (result.ocr) $("applyProcess").textContent = "确认并创建工程";
     $("processMessage").textContent =
       "音轨 #" + stats.audio_index + " · 处理前后均为 " + result.frames + " 帧 · " + clock(result.frames);
     $("previewRows").innerHTML =
-      ["separation", "dereverb"]
+      Object.keys(names)
+        .filter(() => result.compare)
         .map((k) => {
           const step = stats[k];
           return (
             "<article>" +
-            (k === "separation" ? "人声分离" : "去混响") +
+            names[k] +
             " · " +
             (step.status === "done" ? esc(step.model) + " · " + step.seconds.toFixed(2) + " 秒" : "已跳过") +
             "</article>"
           );
         })
         .join("") + result.warnings.map((w) => '<p class="warning">' + esc(w) + "</p>").join("");
+    if (result.ocr) {
+      const title = result.ocr.mode === "hard" ? "硬字幕" : "图形字幕";
+      const use = result.reference_only ? "仅供参考，训练文本留空" : "同语字幕，将填入训练文本";
+      $("previewRows").innerHTML +=
+        "<h3>" +
+        title +
+        " OCR · " +
+        result.events.length +
+        " 条 · " +
+        result.ocr.seconds.toFixed(2) +
+        " 秒</h3><div class='muted'>" +
+        use +
+        "</div>" +
+        result.events
+          .map(
+            (s) =>
+              "<article><div class='flex'><b>" +
+              clock(Math.max(0, Math.min(result.frames, s.start))) +
+              " – " +
+              clock(Math.max(0, Math.min(result.frames, s.end))) +
+              (s.start < 0 || s.end > result.frames ? " · 越界" : "") +
+              "</b><span class='badge " +
+              (s.confidence < 0.85 ? "pending" : "keep") +
+              "'>置信度 " +
+              (s.confidence * 100).toFixed(1) +
+              "%</span></div>" +
+              esc(s.text) +
+              "</article>",
+          )
+          .join("");
+    }
     $("listenFrom").value = 0;
     $("listenFrom").max = (result.frames - 1) / rate;
-    $("compare").hidden = false;
+    $("compare").hidden = !result.compare;
     return;
   }
   $("processMessage").textContent =
@@ -268,7 +341,7 @@ async function startProcessing(args, pendingHandle) {
   const clean = args.kind === "clean";
   const handle = pendingHandle || (await (clean ? api("process", args) : call("process", args)));
   job = { ...handle, kind: args.kind, subtitle: args.subtitle };
-  $("processTitle").textContent = taskNames[args.kind];
+  $("processTitle").textContent = args.ocr ? "字幕识别与导入" : taskNames[args.kind];
   $("cancelProcess").textContent = "取消处理";
   $("cancelProcess").disabled = false;
   $("processMessage").textContent = "正在准备…";
