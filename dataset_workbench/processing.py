@@ -8,6 +8,7 @@ import wave
 from pathlib import Path
 
 from . import cleaning, media
+from .assessment import assess
 from .project import Project, identifier, json_bytes
 from .proposals import propose
 
@@ -22,6 +23,8 @@ class Preview:
         self.state = "running"
         self.error = ""
         self.temporary = None
+        self.references = []
+        self.temp = workspace.temp
         self.project = None
         self.result = None
         self.started = time.monotonic()
@@ -38,9 +41,20 @@ class Preview:
             self.temporary = tempfile.TemporaryDirectory(dir=workspace.temp, prefix="clean-")
             self.raw = Path(self.temporary.name) / "original.wav"
             self.clean = self.raw.with_name("clean.wav")
-        elif self.kind in ("align", "draft", "retry"):
+        elif self.kind in ("align", "draft", "retry", "transcribe", "forced", "speaker", "overlap"):
             self.project = workspace.current
             self._validate(workspace)
+            if self.kind == "speaker":
+                tokens = args.get("references")
+                if (
+                    not isinstance(tokens, list)
+                    or not 2 <= len(tokens) <= 16
+                    or any(type(t) is not str or t not in workspace.uploads for t in tokens)
+                    or len(set(tokens)) != len(tokens)
+                ):
+                    raise ValueError("请选择 2 至 16 条不同的同一角色参考音")
+                # Take temporary uploads out of the shared token map before starting.
+                self.references = [workspace.uploads.pop(t) for t in tokens]
         else:
             raise ValueError("未知的处理类型")
 
@@ -100,7 +114,15 @@ class Preview:
                 result = self._prepare_clean()
             else:
                 self._progress(0.02, "定位语音区间")
-                self.proposal = propose(self.project, self.args, self.cancel, self._progress)
+                if self.kind in ("forced", "speaker", "overlap"):
+                    try:
+                        self.proposal = assess(
+                            self.project, self.args, self.cancel, self._progress, self.references, self.temp
+                        )
+                    finally:
+                        self._discard_references()
+                else:
+                    self.proposal = propose(self.project, self.args, self.cancel, self._progress)
                 result = {"rows": self.proposal["preview"], "count": len(self.proposal["rows"])}
             self._progress(1, "预览就绪")
             json_bytes(result)
@@ -173,7 +195,14 @@ class Preview:
         self.cleanup()
         return {"project": ws.current.view(), "selected": selected}
 
+    def _discard_references(self):
+        while self.references:
+            path = self.references.pop()
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
+
     def cleanup(self):
+        self._discard_references()
         if self.temporary:
             self.temporary.cleanup()
             self.temporary = None

@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/style.css" />
     <script src="/app.js" defer></script>
     <script src="/processing.js" defer></script>
+    <script src="/assessment.js" defer></script>
   </head>
   <body>
     <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
@@ -65,6 +66,7 @@
         <div class="spacer"></div>
         <button id="align" class="save" hidden>字幕对齐</button>
         <button id="draft" class="save" hidden>分段与识别</button>
+        <button id="analyze" class="save">语音分析</button>
         <button id="history">修订记录</button
         ><button id="undo">
           <svg><use href="#undo-icon" /></svg>撤销
@@ -103,6 +105,11 @@
               <option value="keep">已保留</option>
               <option value="exclude">已排除</option></select
             ><select id="role" aria-label="筛选角色"></select
+            ><select id="voiceFilter" aria-label="声纹筛选" hidden>
+              <option value="">全部声纹</option>
+              <option value="match">达到阈值</option>
+              <option value="low">低于阈值</option>
+              <option value="unknown">未判定</option></select
             ><select id="flag" aria-label="筛选异常"></select
             ><input id="search" type="search" aria-label="搜索台词" placeholder="搜索台词" />
           </div>
@@ -154,6 +161,15 @@
               <button type="submit" class="save" id="save">保存修改</button>
             </div>
           </form>
+          <div id="assessmentSummary" hidden></div>
+          <label class="flex music-review"
+            >残余音乐 · 人工听审
+            <select id="musicReview">
+              <option value="not_run">尚未检查</option>
+              <option value="present">听到残余音乐</option>
+              <option value="absent">未听出残余音乐</option>
+            </select>
+          </label>
           <div id="issues"></div>
           <div class="decisions">
             <button id="keep">✓ 保留</button><button id="pending">待复核</button
@@ -241,7 +257,9 @@
               >分段上限 · 秒<input type="number" step="1" id="maxSeconds" value="15" min="1" max="60" required
             /></label>
           </div>
-          <label class="toggle"><input type="checkbox" id="recognize" />同时识别普通话 · Paraformer</label>
+          <label class="toggle"
+            ><input type="checkbox" id="recognize" /><span id="engineLabel">同时识别原语</span></label
+          >
           <p class="muted" id="asrHint"></p>
         </fieldset>
         <label
@@ -249,6 +267,61 @@
         /></label>
         <p class="muted">按短时能量寻找语音候选。环境噪声、音乐也可能超过阈值，请逐句复核。</p>
         <button class="primary wide" id="generate">生成预览</button>
+      </form>
+    </dialog>
+    <dialog id="analysisDialog">
+      <form id="analysisForm">
+        <div class="flex">
+          <h2>语音分析</h2>
+          <span class="spacer"></span>
+          <span id="analysisCount" class="muted"></span>
+          <button type="button" class="close" aria-label="关闭分析">×</button>
+        </div>
+        <div class="analysis-choices">
+          <button type="button" data-kind="transcribe" id="transcribe">原语识别</button>
+          <button type="button" data-kind="forced" id="forced">强制对齐</button>
+          <button type="button" data-kind="speaker" id="enroll">声纹筛选</button>
+          <button type="button" data-kind="overlap" id="detect">重叠语音</button>
+        </div>
+        <fieldset id="transcribeOptions">
+          <legend>SenseVoiceSmall · 原语转写</legend>
+          <p>按每句的音频语种识别普通话、英语、日语、韩语或粤语。长句自动分块。</p>
+          <p class="muted">只填入未经编辑的空白句。已有文本保留，识别结果可逐句采用。参考字幕仅作提示。</p>
+        </fieldset>
+        <fieldset id="forcedOptions" hidden disabled>
+          <legend>同语强制对齐 · CTC</legend>
+          <p>定位训练文本在句内的发音位置。每句限 0.2 至 30 秒，日语需含假名。请先校准偏移并复核识别文。</p>
+          <label class="toggle"
+            ><input id="originalLanguage" type="checkbox" required />我已核对训练文本与录音同语，未填译文</label
+          >
+          <label class="toggle"><input id="trimSilence" type="checkbox" />同时收紧首尾静音，保护手工切点</label>
+          <p class="muted">时间锚点约每 60 毫秒一帧。改动切点的句子需重新审核和检测。</p>
+        </fieldset>
+        <fieldset id="speakerOptions" hidden disabled>
+          <legend>目标角色 · ERes2NetV2</legend>
+          <label
+            >同一角色的 2 至 16 条不同参考音<input
+              id="references"
+              type="file"
+              accept="audio/*,.wav,.flac,.m4a"
+              multiple
+              required
+          /></label>
+          <label
+            >余弦相似度阈值<input id="similarity" type="number" min="-1" max="1" step="0.01" required value="0.55"
+          /></label>
+          <p class="muted">
+            只用有权使用的干净独白，建议每条 2 至 15
+            秒。本次注册仅在本机有效，临时副本用后清理，工程只存分数和判定。请用已知样例校准阈值。
+          </p>
+        </fieldset>
+        <fieldset id="overlapOptions" hidden disabled>
+          <legend>同时发声 · pyannote segmentation 3.0</legend>
+          <p>扫描全轨，逐句列出疑似串音的区间、时长和占比。波形用橙色标出重叠区间。</p>
+          <p class="muted">换人提示单列。此项不识别角色，也不检测残余音乐。短暂或很轻的串音仍需试听。</p>
+        </fieldset>
+        <p id="analysisStatus" role="status" class="muted"></p>
+        <button class="primary wide" id="runAnalysis">生成预览</button>
       </form>
     </dialog>
     <dialog id="processing">

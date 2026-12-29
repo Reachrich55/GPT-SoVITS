@@ -1,8 +1,8 @@
 # 训练集工作台 | 接手说明
 
-**T2 已在本地功能分支完成。** 见 [T1 启动方法](T1.md) 和 [T2 使用说明、依赖与验收](T2.md)。源码基线为 `6d51ffc`，初始文档提交为 `2b559fb`，T1 提交为 `8e5aaac`，分支为 `feature/dataset-workbench`。以下为最初的跨设备交接流程，以后接手时请同时核对最新提交和 [任务表](TASKS.md)。
+**T3 已在本地功能分支完成。** 见 [T1 启动方法](T1.md)、[T2 净化与对齐](T2.md) 和 [T3 使用说明、依赖与验收](T3.md)。源码基线为 `6d51ffc`，初始文档提交为 `2b559fb`，T1 提交为 `8e5aaac`，T2 提交为 `cfd2b41`，分支为 `feature/dataset-workbench`。用 `git log -1 --oneline -- docs/dataset-workbench/T3.md` 核对 T3 提交。以下为最初的跨设备交接流程，以后接手时请同时核对最新提交和 [任务表](TASKS.md)。
 
-工作台从有权使用的视频或录音生成可人工复核、按采样点切割的 GPT-SoVITS 训练集。保留原部署，不升级、不迁移其运行环境。下一阶段为 T3，等待用户确认。
+工作台从有权使用的视频或录音生成可人工复核、按采样点切割的 GPT-SoVITS 训练集。保留原部署，不升级、不迁移其运行环境。下一阶段为 T4，尚未启动。优先用获准样例校准声纹阈值并试听串音疑点。T3 的合成验收覆盖普通话、日语和英语，未验证韩语、粤语、GPU 或真实节目。
 
 ## 先确认移交成功
 
@@ -20,7 +20,7 @@ git log -1 --format="%h %s" -- docs/dataset-workbench/HANDOFF.md
 git ls-files -- AGENTS.md docs/dataset-workbench
 ```
 
-预期 `origin` 为用户的 GPT-SoVITS Fork。初始交接清单为根目录的 `AGENTS.md` 和本目录五个 Markdown 文件，后续阶段另增 `T1.md` 与 `T2.md`。若只有上游基线、文件不齐或仓库不匹配，先报告差异，勿直接在 `main` 重建或覆盖文件。不要用推送公开仓库的方式补救。
+预期 `origin` 为用户的 GPT-SoVITS Fork。初始交接清单为根目录的 `AGENTS.md` 和本目录五个 Markdown 文件，后续阶段另增 `T1.md`、`T2.md` 与 `T3.md`。若只有上游基线、文件不齐或仓库不匹配，先报告差异，勿直接在 `main` 重建或覆盖文件。不要用推送公开仓库的方式补救。
 
 ## 接手后的第一条指令
 

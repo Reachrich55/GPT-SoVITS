@@ -131,7 +131,7 @@ def _initialize(info, pid, directory, speaker, language, reference_only):
     warnings = list(info["warnings"])
     if not segments:
         segments.append(_new_segment(speaker, language, 0, frames))
-        warnings.append("未导入字幕。可手工标注，或选择静音分段和普通话识别（ASR）。")
+        warnings.append("未导入字幕。可手工标注，或选择静音分段和原语识别（ASR）。")
     if reference_only and cues:
         warnings.append("翻译仅作参考，请填写音频中的原语台词。")
     checks = {
@@ -203,6 +203,7 @@ def _change(data, request):
         _bounds(start, end, frames)
         ref = segments[0]
         after = [_new_segment(ref["speaker"], ref["language"], start, end)]
+        after[0]["boundary_locked"] = True
     else:
         index = next((i for i, s in enumerate(segments) if s["id"] == request["id"]), None)
         if index is None:
@@ -214,6 +215,15 @@ def _change(data, request):
             if request["review"] not in ("pending", "keep", "exclude"):
                 raise ValueError("无效的审核状态")
             row["review"] = request["review"]
+        elif action == "music_review":
+            status = request["status"]
+            if status not in ("present", "absent", "not_run"):
+                raise ValueError("无效的音乐听审状态")
+            if status == "not_run":
+                row.pop("music_info", None)
+            else:
+                _bounds(row["start"], row["end"], frames)
+                row["music_info"] = {"start": row["start"], "end": row["end"], "status": status, "source": "manual"}
         elif action == "edit":
             fields = request["fields"]
             if not isinstance(fields, dict) or fields.keys() - EDITABLE:
@@ -242,7 +252,9 @@ def _change(data, request):
         elif action == "adopt":
             if not row.get("asr") or row.get("asr_info", {}).get("status") != "done":
                 raise ValueError("本句没有可采用的识别候选")
-            if row["language"] != "ZH" or [row["start"], row["end"]] != [row["asr_info"][k] for k in ("start", "end")]:
+            if row["language"] != row["asr_info"].get("language", "ZH") or [row["start"], row["end"]] != [
+                row["asr_info"][k] for k in ("start", "end")
+            ]:
                 raise ValueError("切点或语种已改变，请按当前区间重新识别")
             row.update(text=row["asr"], text_edited=True, review="pending")
         elif action == "split":
@@ -285,7 +297,19 @@ def _change(data, request):
             _bounds(row["start"], row["end"], frames)
         else:
             raise ValueError("未知的编辑操作")
+    if action in ("split", "merge"):
+        for part in after:
+            for key in ("forced_info", "speaker_info", "overlap_info", "music_info"):
+                part.pop(key, None)
     return _record(data, action, before, after)
+
+
+def _status_summary(statuses):
+    if statuses & {"failed", "empty"}:
+        return "failed"
+    if statuses in ({"done"}, {"ok"}):
+        return "done"
+    return "partial" if statuses & {"done", "ok"} else "not_run"
 
 
 class Project:
@@ -298,9 +322,36 @@ class Project:
     def _recheck(self, data):
         # Older T1 revisions predate the explicit manual-boundary marker.
         # Also handle rows resurrected by undoing a T1 operation in T2.
+        asr_statuses = set()
         for row in data["segments"]:
+            if (
+                "boundary_locked" not in row
+                and row["source"] in ("manual", "merge")
+                and (
+                    row["source"] == "merge"
+                    or row.get("split_from")
+                    or (row["start"], row["end"]) != (0, len(self.samples))
+                    or any(
+                        h["action"] == "add" and any(s["id"] == row["id"] for s in h["after"]) for h in data["history"]
+                    )
+                )
+            ):
+                row["boundary_locked"] = True
+            info = row.get("asr_info", {})
+            valid = (row["start"], row["end"], row["language"]) == (
+                info.get("start"),
+                info.get("end"),
+                info.get("language", "ZH"),
+            )
+            asr_statuses.add(info["status"] if valid else "not_run")
             raw = row.get("original_samples")
-            if row["source"] == "subtitle" and raw and not row.get("alignment") and "boundary_locked" not in row:
+            if (
+                row["source"] == "subtitle"
+                and raw
+                and not row.get("alignment")
+                and not row.get("forced_info")
+                and "boundary_locked" not in row
+            ):
                 expected = [min(len(self.samples), max(0, t)) for t in raw]
                 if [row["start"], row["end"]] != expected:
                     row["boundary_locked"] = True
@@ -309,6 +360,20 @@ class Project:
                         for h in data["history"]
                     ):
                         row["split_from"] = row["id"]
+            for key in ("forced_info", "speaker_info", "overlap_info", "music_info"):
+                result = row.get(key)
+                if result and (
+                    any(row[k] != result[k] for k in ("start", "end"))
+                    or (key == "forced_info" and any(row[k] != result[k] for k in ("text", "language")))
+                ):
+                    row.pop(key)
+        data["checks"]["asr"] = _status_summary(asr_statuses)
+        data["checks"]["music_review"] = _status_summary(
+            {"done" if s.get("music_info") else "not_run" for s in data["segments"]}
+        )
+        for check in ("forced", "speaker", "overlap"):
+            statuses = {s.get(check + "_info", {}).get("status", "not_run") for s in data["segments"]}
+            data["checks"][check] = _status_summary(statuses)
         data["segments"].sort(key=lambda s: (s["start"], s["end"], s["id"]))
         analyze(data, self.samples)
 
@@ -390,6 +455,9 @@ class Project:
         candidate["updated"] = now()
         if action != "review":
             self._recheck(candidate)
+            current = {r["id"]: r for r in candidate["segments"]}
+            entry = candidate["history"][-1]
+            entry["after"] = _snapshot([current[s["id"]] for s in entry["after"]])
         else:
             candidate["segments"].sort(key=lambda s: (s["start"], s["end"], s["id"]))
         _save(self.directory, candidate)

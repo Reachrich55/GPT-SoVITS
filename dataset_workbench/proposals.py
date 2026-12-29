@@ -1,6 +1,6 @@
 """Generate immutable, revision-bound candidate edits without changing the current project."""
 
-from . import alignment, asr
+from . import alignment, asr, multilingual
 from .project import _new_segment
 
 
@@ -35,9 +35,15 @@ def _aligned(project, params):
     }
 
 
-def _recognition(rows, samples, cancel, progress):
+def _recognition(rows, samples, cancel, progress, engine):
     intervals = [(s["start"], s["end"]) for s in rows]
-    results = asr.recognize(samples, intervals, cancel=cancel, progress=progress)
+    language = rows[0]["language"]
+    if engine == "sensevoice":
+        results = multilingual.recognize(samples, intervals, language=language, cancel=cancel, progress=progress)
+    elif engine == "paraformer" and language == "ZH":
+        results = asr.recognize(samples, intervals, cancel=cancel, progress=progress)
+    else:
+        raise ValueError("请选择与音频语种相符的识别引擎")
     for row, item in zip(rows, results, strict=True):
         if (item["start"], item["end"]) != (row["start"], row["end"]):
             raise ValueError("识别结果区间不匹配，未采用本次候选")
@@ -45,18 +51,11 @@ def _recognition(rows, samples, cancel, progress):
             raise ValueError("识别结果状态无效")
         if item["status"] == "done" and not item["text"].strip():
             item = {**item, "status": "empty", "reason": "识别返回空文本"}
-        row["asr_info"] = item
+        row["asr_info"] = {**item, "language": language}
         row["asr"] = item["text"].strip() if item["status"] == "done" else None
         # A retry records a candidate. Only populate a blank, unedited draft.
         if not row["text"] and not row.get("text_edited") and row["asr"]:
             row.update(text=row["asr"], review="pending")
-
-
-def _status(rows):
-    statuses = {s["asr_info"]["status"] for s in rows if s.get("asr_info")}
-    if statuses & {"empty", "failed"}:
-        return "failed"
-    return "done" if "done" in statuses else "not_run"
 
 
 def _transcription(project, action, args, cancel, progress):
@@ -70,8 +69,6 @@ def _transcription(project, action, args, cancel, progress):
         recognize = args["recognize"]
         if type(recognize) is not bool:
             raise ValueError("请选择是否识别")
-        if recognize and ref["language"] != "ZH":
-            raise ValueError("当前识别仅支持普通话，其他语种可仅用静音分段")
         params = {key: args[key] for key in ("threshold_db", "min_silence_ms", "max_seconds")}
         if not 1 <= params["max_seconds"] <= 60 or not 1 <= params["min_silence_ms"] <= 10000:
             raise ValueError("请将分段上限设为 1 至 60 秒，最短静音设为 1 至 10000 毫秒")
@@ -84,24 +81,38 @@ def _transcription(project, action, args, cancel, progress):
         replace = [ref["id"]]
         checks["silence_split"] = "done"
         params["recognize"] = recognize
+    elif action == "transcribe":
+        rows = [dict(s) for s in old]
+        replace = [s["id"] for s in rows]
+        recognize = True
     else:
         ref = next((s for s in old if s["id"] == args["id"]), None)
-        if not ref or ref["language"] != "ZH":
-            raise ValueError("请选择普通话句子")
+        if not ref:
+            raise ValueError("请选择有效的句子")
         if not 0 <= ref["start"] < ref["end"] <= len(project.samples):
             raise ValueError("请先修正本句切点")
-        if ref["end"] - ref["start"] > 60 * 32000:
-            raise ValueError("单句识别限 60 秒，请先拆分或用静音分段生成初稿")
+        long_clip = ref["end"] - ref["start"] > 60 * 32000
+        if long_clip or ref.get("asr_info", {}).get("model") == multilingual.MODEL:
+            args = {"engine": "sensevoice", **args}
+        if long_clip and args.get("engine") == "paraformer":
+            raise ValueError("Paraformer 单句限 60 秒，请先拆分或使用多语种识别")
         rows = [dict(ref)]
         replace = [ref["id"]]
         recognize = True
     if cancel.is_set():
         raise InterruptedError()
     if recognize:
-        _recognition(rows, project.samples, cancel, progress)
-    remaining = [s for s in old if s["id"] not in replace]
-    checks["asr"] = _status(remaining + rows)
+        engine = args.get(
+            "engine", "sensevoice" if action == "transcribe" or rows[0]["language"] != "ZH" else "paraformer"
+        )
+        params["engine"] = engine
+        groups = {}
+        for row in rows:
+            groups.setdefault(row["language"], []).append(row)
+        for i, group in enumerate(groups.values()):
+            _recognition(group, project.samples, cancel, lambda f, m, i=i: progress((i + f) / len(groups), m), engine)
     preview = []
+    originals = {s["id"]: s for s in old}
     for s in rows:
         item = s.get("asr_info", {})
         preview.append(
@@ -114,7 +125,10 @@ def _transcription(project, action, args, cancel, progress):
                 "reason": item.get("reason", "仅分段，未运行识别"),
                 "model": item.get("model", ""),
                 "elapsed_ms": item.get("elapsed_ms", 0),
-                "preserved": action == "retry" and bool(ref["text"] or ref.get("text_edited")),
+                "language": s["language"],
+                "chunks": item.get("chunk_count"),
+                "preserved": s["id"] in originals
+                and bool(originals[s["id"]]["text"] or originals[s["id"]].get("text_edited")),
             }
         )
     return {
@@ -131,6 +145,6 @@ def propose(project, args, cancel, progress):
     action = args["kind"]
     if action == "align":
         return _aligned(project, {k: args[k] for k in ("offset_ms", "window_ms", "threshold_db")})
-    if action in ("draft", "retry"):
+    if action in ("draft", "retry", "transcribe"):
         return _transcription(project, action, args, cancel, progress)
     raise ValueError("未知的处理类型")

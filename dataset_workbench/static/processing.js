@@ -37,10 +37,17 @@ function renderProcessing(s) {
     .filter(Boolean)
     .join("　");
   $("retry").textContent = info ? "重试本句" : "识别本句";
-  $("retry").disabled = s.language !== "ZH";
-  $("retry").title = s.language === "ZH" ? "只处理当前切点内的普通话" : "当前识别只支持普通话";
+  $("retry").disabled = !lang[s.language];
+  $("retry").title =
+    s.language === "ZH" && s.end - s.start <= 60 * rate && !info?.model?.includes("sense-voice")
+      ? "当前切点内的普通话 · Paraformer"
+      : "按当前语种识别 · SenseVoiceSmall";
   $("adopt").hidden =
-    !s.asr || s.asr === s.text || s.language !== "ZH" || info?.start !== s.start || info?.end !== s.end;
+    !s.asr ||
+    s.asr === s.text ||
+    s.language !== (info?.language || "ZH") ||
+    info?.start !== s.start ||
+    info?.end !== s.end;
   const c = project.checks;
   const { audio, subtitle, offset_ms } = project.source;
   const origin = subtitle
@@ -58,14 +65,16 @@ function renderProcessing(s) {
   );
   $("warnings").hidden = !warnings.length;
   $("warnings").textContent = warnings.join("　");
-  const ran = project.segments.filter((x) => x.asr_info?.inferred).length;
+  const ran = project.segments.filter(
+    (x) => x.asr_info?.inferred && !x.flags.some((f) => f.type === "asr_stale"),
+  ).length;
   const details = [
     "规则质检已运行",
     c.separation === "done" ? "已分离人声" : "未分离人声",
     c.dereverb === "done" ? "已去混响" : "未去混响",
     c.silence_split === "done" ? "已按静音分段" : "",
-    ran ? "识别已运行 " + ran + " 句" : c.asr === "failed" ? "识别失败或为空" : "识别未运行",
-    "声纹和串音未检测",
+    ran ? "识别已运行 " + ran + " 句" : c.asr === "failed" ? "识别失败或为空" : "当前切点识别未运行",
+    ...analysisChecks(c),
   ];
   $("checks").textContent = details.filter(Boolean).join(" · ");
 }
@@ -86,15 +95,16 @@ async function configure(kind) {
       $("threshold").value = last.threshold_db;
     }
   } else {
-    const { asr } = await api("capabilities");
+    const caps = await api("capabilities");
     const zh = row().language === "ZH";
-    $("recognize").checked = zh && asr.available;
+    const asr = zh ? caps.asr : caps.multilingual;
+    $("engineLabel").textContent =
+      "同时识别" + lang[row().language] + " · " + (zh ? "Paraformer" : "SenseVoiceSmall");
+    $("recognize").checked = asr.available;
     $("recognize").disabled = !$("recognize").checked;
-    $("asrHint").textContent = !zh
-      ? "当前语种仅做静音分段。"
-      : asr.available
-        ? "本机 CPU 离线推理。取消勾选可仅做静音分段。"
-        : asr.reason + "。可仅分段并手工录入。";
+    $("asrHint").textContent = asr.available
+      ? "本机 CPU 离线推理。取消勾选可仅做静音分段。"
+      : asr.reason + "。可仅分段并手工录入。";
   }
   $("optionsForm").onsubmit = (e) => {
     e.preventDefault();
@@ -156,6 +166,7 @@ function showResult(kind, result) {
   $("progress").hidden = true;
   $("cancelProcess").textContent = "放弃预览";
   $("applyProcess").hidden = result.count === 0;
+  if (["forced", "speaker", "overlap"].includes(kind)) return analysisResult(kind, result);
   $("applyProcess").textContent = clean
     ? "用净化版创建工程"
     : align
@@ -185,13 +196,16 @@ function showResult(kind, result) {
     $("compare").hidden = false;
     return;
   }
-  $("processMessage").textContent = align
-    ? "将更新 " + result.count + " 句。改变切点后需重新复核。"
-    : kind === "draft"
-      ? "共 " + result.count + " 个候选区间，采用后逐句复核。"
-      : result.rows[0].preserved
-        ? "保留现有校订文。记录候选后可单独选择采用。"
-        : "成功识别后可填入空白句，失败项保留待审。";
+  $("processMessage").textContent =
+    kind === "transcribe"
+      ? "按原语识别 " + result.count + " 句，只填入未编辑的空白句。已有校订文保留。"
+      : align
+        ? "将更新 " + result.count + " 句。改变切点后需重新复核。"
+        : kind === "draft"
+          ? "共 " + result.count + " 个候选区间，采用后逐句复核。"
+          : result.rows[0].preserved
+            ? "保留现有校订文。记录候选后可单独选择采用。"
+            : "成功识别后可填入空白句，失败项保留待审。";
   $("previewRows").innerHTML = result.rows
     .map((s, i) => {
       const bounds = clock(s.start) + " – " + clock(s.end);
@@ -211,7 +225,13 @@ function showResult(kind, result) {
         "<div>" +
         esc(s.text) +
         '</div><div class="muted">' +
-        esc(s.reason || s.model) +
+        esc(
+          s.reason ||
+            (s.language ? lang[s.language] + " · " : "") +
+              s.model +
+              (s.chunks > 1 ? " · " + s.chunks + " 块" : "") +
+              (s.preserved ? " · 保留校订文" : ""),
+        ) +
         "</div></article>"
       );
     })
@@ -244,9 +264,9 @@ async function checkProgress(current) {
     $("cancelProcess").disabled = false;
   }
 }
-async function startProcessing(args) {
+async function startProcessing(args, pendingHandle) {
   const clean = args.kind === "clean";
-  const handle = await (clean ? api("process", args) : call("process", args));
+  const handle = pendingHandle || (await (clean ? api("process", args) : call("process", args)));
   job = { ...handle, kind: args.kind, subtitle: args.subtitle };
   $("processTitle").textContent = taskNames[args.kind];
   $("cancelProcess").textContent = "取消处理";
@@ -300,6 +320,7 @@ click("applyProcess", async () => {
   job.subtitle = null;
   closeProcessing();
   $("optionsDialog").close();
+  $("analysisDialog").close();
   if (kind === "clean") {
     token = null;
     $("importDialog").close();

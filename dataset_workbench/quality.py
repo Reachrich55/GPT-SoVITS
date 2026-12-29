@@ -116,13 +116,41 @@ def analyze(project: dict, samples: np.ndarray) -> None:
         result = segment.get("asr_info")
         if result:
             status = result["status"]
-            if (start, end) != (result["start"], result["end"]) or segment["language"] != "ZH":
+            if (start, end) != (result["start"], result["end"]) or segment["language"] != result.get("language", "ZH"):
                 _flag(segment, "asr_stale", "识别时的切点或语种与当前不同，请重新核对", status, "当前区间")
             elif status != "done":
                 label = {"not_run": "识别未运行", "empty": "识别为空", "failed": "识别失败"}[status]
                 _flag(segment, "asr_" + status, f"{label}，{result['reason']}", status, "done")
             elif text and segment.get("asr") and text.strip() != segment["asr"]:
                 _flag(segment, "asr_diff", "校订文和识别文不同，已保留校订文，请试听核对", status, "文本一致")
+        for key, title in (("forced", "强制对齐"), ("speaker", "声纹"), ("overlap", "串音")):
+            info = segment.get(key + "_info")
+            if info and info["status"] != "ok":
+                _flag(segment, key + "_unavailable", title + "无结果，" + info["reason"], info["status"], "ok")
+        voice = segment.get("speaker_info", {})
+        if voice.get("status") == "ok" and not voice["match"]:
+            _flag(
+                segment,
+                "speaker_low",
+                f"声纹相似度 {voice['score']:.3f} 低于 {voice['threshold']:g}，请试听核对角色",
+                voice["score"],
+                voice["threshold"],
+            )
+        if segment.get("music_info", {}).get("status") == "present":
+            _flag(segment, "residual_music", "人工听审标记了残余音乐", "present", "absent")
+        speech = segment.get("overlap_info", {})
+        if speech.get("status") == "ok":
+            for a, b in speech["intervals"]:
+                _flag(
+                    segment,
+                    "simultaneous",
+                    f"疑似多人同时发声 [{a}, {b})，{(b - a) / RATE:.3f} 秒",
+                    b - a,
+                    speech["min_samples"],
+                    (a, b),
+                )
+            if speech["turn_hint"]:
+                _flag(segment, "turn", "可能有说话人交替，请试听核对", True, False)
         for field, error in field_errors(segment).items():
             if field == "text" and (not isinstance(text, str) or not text.strip()):
                 reason = "翻译仅供参考，请录入原语台词" if segment.get("reference_only") else "训练文本为空，请录入台词"

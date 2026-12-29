@@ -20,6 +20,13 @@ const labels = {
   asr_not_run: "识别未运行",
   asr_stale: "识别待更新",
   asr_diff: "文字有差异",
+  simultaneous: "疑似串音",
+  turn: "可能换人",
+  speaker_low: "声纹偏低",
+  speaker_unavailable: "声纹无结果",
+  forced_unavailable: "对齐无结果",
+  overlap_unavailable: "串音无结果",
+  residual_music: "残余音乐",
 };
 const esc = (value) =>
   String(value ?? "").replace(
@@ -74,11 +81,17 @@ async function run(fn) {
   }
 }
 const click = (id, fn) => ($(id).onclick = () => run(fn));
-async function api(action, body = {}, file = null) {
+async function api(action, body = {}, file = null, signal) {
   const headers = { "X-Workbench": "1" };
-  if (file) headers["X-Name"] = encodeURIComponent(file.name);
+  if (action === "enroll") headers["X-Settings"] = JSON.stringify(body);
+  else if (file) headers["X-Name"] = encodeURIComponent(file.name);
   else headers["Content-Type"] = "application/json";
-  const response = await fetch("/api/" + action, { method: "POST", headers, body: file || JSON.stringify(body) });
+  const response = await fetch("/api/" + action, {
+    method: "POST",
+    headers,
+    body: file || JSON.stringify(body),
+    signal,
+  });
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
     throw Error(err.error || "本地请求失败，请检查工作台终端");
@@ -288,12 +301,20 @@ $("importForm").onsubmit = (e) => {
 };
 
 function filters() {
+  $("voiceFilter").hidden = !project.segments.some((s) => s.speaker_info);
+  if ($("voiceFilter").hidden) $("voiceFilter").value = "";
   const roles = [...new Set(project.segments.map((s) => s.speaker))].filter(Boolean);
   options("role", [["", "全部角色"], ...roles.map((r) => [r, r])], true);
   const issues = new Set(project.segments.flatMap((s) => s.flags.map((f) => f.type)));
   options(
     "flag",
-    [["", "全部异常类型"], ["any", "仅看有异常"], ...Array.from(issues, (t) => [t, labels[t] || t])],
+    [
+      ["", "全部异常类型"],
+      ["any", "仅看有异常"],
+      ...Array.from(issues, (t) => [t, labels[t] || t]),
+      ["music_absent", "未听出残余音乐"],
+      ["music_not_run", "音乐尚未检查"],
+    ],
     true,
   );
 }
@@ -301,12 +322,16 @@ function visible() {
   const state = $("state").value,
     role = $("role").value,
     flag = $("flag").value,
+    voice = $("voiceFilter").value,
     q = $("search").value.trim().toLowerCase();
   return project.segments.filter(
     (s) =>
       (!state || s.review === state) &&
       (!role || s.speaker === role) &&
-      (!flag || s.flags.some((f) => flag === "any" || f.type === flag)) &&
+      (!voice || voice === voiceClass(s.speaker_info)) &&
+      (!flag ||
+        flag === "music_" + (s.music_info?.status || "not_run") ||
+        s.flags.some((f) => flag === "any" || f.type === flag)) &&
       (!q || (s.text + " " + s.subtitle).toLowerCase().includes(q)),
   );
 }
@@ -334,7 +359,7 @@ function listRows(scroll = false) {
     if (diff < 40 || diff + tr.offsetHeight > wrap.clientHeight) wrap.scrollTop += diff - 52;
   }
 }
-for (const id of ["flag", "role", "state", "search"]) $(id).oninput = () => listRows();
+for (const id of ["flag", "role", "state", "search", "voiceFilter"]) $(id).oninput = () => listRows();
 $("rows").onclick = (e) => {
   const tr = e.target.closest("tr[data-id]");
   if (tr) run(() => select(tr.dataset.id));
@@ -362,6 +387,7 @@ function render() {
   const s = row(),
     i = position();
   $("number").textContent = "第 " + (i + 1) + " 句";
+  $("musicReview").value = s.music_info?.status || "not_run";
   $("duration").textContent = ((s.end - s.start) / rate).toFixed(3) + " 秒";
   for (const k of ["start", "end", "speaker", "language", "text"]) $(k).value = s[k];
   $("original").textContent = s.source_ids.length
@@ -380,6 +406,7 @@ function render() {
     '<span class="muted">规则未发现异常，请试听后决定。</span>';
   for (const k in states) $(k).classList.toggle("active", s.review === k);
   renderProcessing(s);
+  renderAnalysis(s);
   pending(false);
   filters();
   listRows(true);
@@ -392,7 +419,7 @@ async function enter(p) {
   $("editor").hidden = $("publish").hidden = false;
   $("title").textContent = p.name;
   $("info").title = p.directory;
-  for (const id of ["flag", "state", "role", "search"]) $(id).value = "";
+  for (const id of ["flag", "state", "role", "search", "voiceFilter"]) $(id).value = "";
   cursor = Math.floor((row().start + row().end) / 2);
   peaks = [];
   start = 0;
@@ -435,6 +462,16 @@ window.onbeforeunload = (e) => {
     e.returnValue = "";
   }
 };
+$("musicReview").onchange = () =>
+  run(async () => {
+    const status = $("musicReview").value;
+    try {
+      await flush();
+      await mutate("music_review", { status });
+    } finally {
+      $("musicReview").value = row().music_info?.status || "not_run";
+    }
+  });
 for (const decision in states)
   click(decision, async () => {
     await flush();
@@ -496,6 +533,17 @@ function draw() {
   const playhead = playingAt ?? cursor;
   g.fillStyle = "#1b434e";
   g.fillRect(x(a), 19, x(b) - x(a), h - 19);
+  const current = row();
+  if (current?.start === a && current.end === b) {
+    for (const [lo, hi] of current.overlap_info?.intervals || []) {
+      g.fillStyle = "#f69f453e";
+      g.fillRect(x(lo), 19, x(hi) - x(lo), h - 19);
+      g.fillStyle = "#ffad64";
+      g.fillRect(x(lo), h - 6, x(hi) - x(lo), 5);
+    }
+    g.fillStyle = "#b9fff4";
+    for (const anchor of current.forced_info?.anchors || []) g.fillRect(x(anchor.sample), 22, 1, 9);
+  }
   g.font = "11px Consolas,monospace";
   const ticks = Math.max(2, Math.floor(w / 115));
   for (let i = 0; i < ticks; i++) {
@@ -683,7 +731,12 @@ click("history", async () => {
     restore: "还原切点",
     draft: "生成初稿",
     retry: "单句识别",
+    transcribe: "多语种识别",
+    speaker: "目标声纹比对",
+    overlap: "重叠语音检测",
+    forced: "同语强制对齐",
     adopt: "采用识别文",
+    music_review: "残余音乐听审",
   };
   const versions = await call("history");
   const describe = (rows) =>

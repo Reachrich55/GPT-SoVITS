@@ -189,6 +189,10 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                 "asr_inferred",
                 "original_samples",
                 "alignment",
+                "forced_info",
+                "speaker_info",
+                "overlap_info",
+                "music_info",
             ]
         )
         for row in project["segments"]:
@@ -208,6 +212,10 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                     recognition.get("inferred", False),
                     json.dumps(row.get("original_samples")),
                     json.dumps(row.get("alignment"), ensure_ascii=False),
+                    *(
+                        json.dumps(row.get(key, {"status": "not_run"}), ensure_ascii=False)
+                        for key in ("forced_info", "speaker_info", "overlap_info", "music_info")
+                    ),
                 ]
             )
 
@@ -232,6 +240,10 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                     "original_samples",
                     "alignment",
                     "asr_info",
+                    "forced_info",
+                    "speaker_info",
+                    "overlap_info",
+                    "music_info",
                     "reference_only",
                 )
             }

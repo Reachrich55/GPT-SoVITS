@@ -1,0 +1,210 @@
+"""Ephemeral multi-reference voice matching on the 32 kHz workbench master."""
+
+import hashlib
+import threading
+from collections.abc import Callable
+from importlib.util import find_spec
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+
+from .export import RATE
+
+MODEL = "3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common"
+MODEL_DIR = Path(__file__).resolve().parents[1] / ".workbench-data" / "models" / "speaker"
+FILENAME = MODEL + ".onnx"
+SIZE = 71_441_527
+SHA256 = "eda0bf86422a9725a3523d5a1d3d75dedf340664e0ba65cfc1c7b2a78b6cf0b5"
+DEFAULT_THRESHOLD = 0.55
+
+
+class _VoiceError(ValueError):
+    """Safe to display and to include in review data without runtime paths."""
+
+
+def check_asset(path: Path, *, verify=True):
+    if path.resolve() != path or not path.is_file():
+        raise _VoiceError("未找到本地 ERes2NetV2 声纹权重")
+    if path.stat().st_size != SIZE:
+        raise _VoiceError("声纹模型文件长度不符")
+    if verify:
+        digest = hashlib.sha256()
+        with path.open("rb") as src:
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != SHA256:
+            raise _VoiceError("声纹模型 SHA-256 校验失败")
+
+
+def capability() -> dict:
+    """Probe local metadata only. Hash and session initialization run on explicit use."""
+    try:
+        check_asset(MODEL_DIR / FILENAME, verify=False)
+        for name in ("sherpa_onnx", "scipy"):
+            if find_spec(name) is None:
+                raise _VoiceError(f"未安装 {name}")
+    except _VoiceError as exc:
+        return {"available": False, "model": MODEL, "reason": str(exc)}
+    except (OSError, ImportError, ValueError):
+        return {"available": False, "model": MODEL, "reason": "无法读取本地声纹模型或依赖"}
+    return {"available": True, "model": MODEL, "reason": ""}
+
+
+availability = capability
+
+
+def _load():
+    import sherpa_onnx
+    from scipy.signal import resample_poly
+
+    path = MODEL_DIR / FILENAME
+    check_asset(path)
+    config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(path), num_threads=2, provider="cpu")
+    if not config.validate():
+        raise _VoiceError("无法初始化声纹模块配置")
+    return sherpa_onnx.SpeakerEmbeddingExtractor(config), resample_poly
+
+
+def _unit(vector):
+    values = np.asarray(vector, dtype=np.float64)
+    norm = np.linalg.norm(values)
+    if values.ndim != 1 or not np.isfinite(norm) or norm < 1e-10:
+        raise _VoiceError("声纹无效，请换用清晰的单人录音")
+    return values / norm
+
+
+def _embed(engine, pcm):
+    extractor, resample = engine
+    clip = resample(pcm.astype(np.float32) / 32768.0, 1, 2)
+    stream = extractor.create_stream()
+    stream.accept_waveform(sample_rate=RATE // 2, waveform=clip)
+    stream.input_finished()
+    if not extractor.is_ready(stream):
+        raise _VoiceError("可用音频过短，无法提取声纹")
+    return _unit(extractor.compute(stream))
+
+
+def _pcm(samples):
+    return isinstance(samples, np.ndarray) and samples.ndim == 1 and samples.dtype == np.int16
+
+
+def _signal_error(clip, *, reference=False):
+    if not _pcm(clip):
+        return "需要 32 kHz 单声道 PCM16"
+    if len(clip) < (RATE if reference else RATE // 2):
+        return "参考音短于 1 秒" if reference else "片段短于 0.5 秒"
+    if len(clip) > 60 * RATE:
+        return "音频超过 60 秒，请先拆分"
+    # A DC offset is not evidence of voice. Suppress essentially silent inputs
+    # rather than accepting arbitrary embeddings from the inference runtime.
+    if np.std(clip) < 32768 * 10 ** (-60 / 20):
+        return "静音或去直流后电平低于 -60 dBFS"
+    return ""
+
+
+def _enroll(engine, references, checkpoint, progress):
+    embeddings = []
+    for i, clip in enumerate(references):
+        checkpoint()
+        error = _signal_error(clip, reference=True)
+        if error:
+            raise _VoiceError(f"第 {i + 1} 条参考音不可用，{error}")
+        if any(np.array_equal(clip, other) for other in references[:i]):
+            raise _VoiceError("参考音重复，请提供同一角色的不同片段")
+        embeddings.append(_embed(engine, clip))
+        progress(0.05 + 0.25 * (i + 1) / len(references), f"声纹注册 {i + 1} / {len(references)}")
+    # Normalize each reference independently so duration and vector magnitude
+    # cannot disproportionately weight one recording. Nothing is cached.
+    return _unit(np.mean(embeddings, axis=0))
+
+
+def verify(
+    samples: np.ndarray,
+    intervals: list[tuple[int, int]],
+    *,
+    references: list[np.ndarray],
+    threshold: float = DEFAULT_THRESHOLD,
+    cancel: threading.Event,
+    progress: Callable[[float, str], None],
+) -> list[dict]:
+    """Score each clip against a temporary enrollment. Scores are cosine similarities."""
+    if not _pcm(samples):
+        raise ValueError("声纹比对需要 32 kHz 单声道 PCM16 母带")
+    if type(threshold) not in (int, float) or not -1 <= threshold <= 1:
+        raise ValueError("声纹余弦阈值须在 -1 至 1 之间")
+
+    def checkpoint():
+        if cancel.is_set():
+            raise InterruptedError("已取消声纹比对")
+
+    checkpoint()
+    if not intervals:
+        return []
+    rows = [
+        {
+            "start": int(a) if isinstance(a, np.integer) else a,
+            "end": int(b) if isinstance(b, np.integer) else b,
+            "model": MODEL,
+            "provider": "cpu",
+            "score": None,
+            "threshold": threshold,
+            "match": None,
+            "status": "not_run",
+            "reason": "",
+            "elapsed_ms": 0,
+        }
+        for a, b in intervals
+    ]
+
+    def unavailable(message, status="not_run"):
+        checkpoint()
+        for row in rows:
+            row.update(status=status, reason=message)
+        progress(1.0, message)
+        checkpoint()
+        return rows
+
+    if references is None or len(references) < 2:
+        return unavailable("请提供至少两条同一角色的不同参考录音")
+    info = capability()
+    if not info["available"]:
+        return unavailable(info["reason"])
+    progress(0.01, "校验并加载本地 ERes2NetV2 声纹模型")
+    checkpoint()
+    try:
+        engine = _load()
+        target = _enroll(engine, references, checkpoint, progress)
+    except InterruptedError:
+        raise
+    except (ImportError, FileNotFoundError):
+        return unavailable("缺少声纹模型或运行依赖")
+    except _VoiceError as exc:
+        return unavailable(str(exc), "failed")
+    except Exception as exc:  # noqa: BLE001 - keep native runtime paths and buffers out of saved results
+        return unavailable(f"模型加载或注册失败（{type(exc).__name__}）", "failed")
+
+    for i, row in enumerate(rows, 1):
+        checkpoint()
+        started = perf_counter()
+        start, end = row["start"], row["end"]
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(samples):
+            row.update(status="failed", reason="采样区间无效，请先修正切点")
+        elif error := _signal_error(samples[start:end]):
+            row["reason"] = error
+        else:
+            try:
+                embedding = _embed(engine, samples[start:end])
+                score = float(np.clip(np.dot(target, embedding), -1, 1))
+                match = score >= threshold
+                reason = "达到参考阈值" if match else "低于参考阈值，请人工试听复核"
+                row.update(status="ok", score=score, match=match, reason=reason)
+            except InterruptedError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - isolate individual inference failures
+                row.update(status="failed", reason=f"本句声纹提取失败（{type(exc).__name__}）")
+        row["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
+        checkpoint()
+        progress(0.3 + 0.7 * (i / len(rows)), f"声纹比对 {i} / {len(rows)}")
+    checkpoint()
+    return rows

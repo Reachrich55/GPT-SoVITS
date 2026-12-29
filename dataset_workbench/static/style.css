@@ -340,6 +340,49 @@ main {
 }
 .project-title {
   margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.analysis-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.analysis-choices button[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--soft);
+  border-color: #62bda4;
+}
+#assessmentSummary {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+}
+#assessmentSummary summary {
+  cursor: pointer;
+}
+.anchors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0;
+  max-height: 155px;
+  overflow: auto;
+}
+.anchors span {
+  color: #22574f;
+  border-radius: 5px;
+  background: #edf7f3;
+  padding: 3px 6px;
+  font-size: 13px;
+}
+.anchors small {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .muted,
 #totals,
@@ -548,6 +591,16 @@ textarea {
 }
 .tools {
   gap: 6px;
+}
+.music-review {
+  margin-top: 9px;
+  justify-content: space-between;
+}
+.music-review select {
+  width: auto;
+  margin: 0;
+  font-size: 12px;
+  padding: 4px 6px;
 }
 #issues {
   font-size: 12px;

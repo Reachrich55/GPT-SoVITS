@@ -16,7 +16,7 @@ from urllib.parse import unquote
 
 import numpy as np
 
-from . import asr, cleaning, export, media
+from . import asr, cleaning, export, forced, media, multilingual, overlap, speaker
 from .processing import Preview
 from .project import Project, identifier, json_bytes
 
@@ -26,6 +26,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/processing.js": ("processing.js", "text/javascript"),
+    "/assessment.js": ("assessment.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
@@ -92,6 +93,36 @@ class Workspace:
         self.uploads[token] = path
         return {"token": token}
 
+    def enroll(self, stream, size, args):
+        """One upload transaction. A truncated body cannot leave a partial enrollment."""
+        lengths = args["lengths"]
+        if (
+            not isinstance(lengths, list)
+            or not 2 <= len(lengths) <= 16
+            or any(type(n) is not int or n <= 0 for n in lengths)
+            or sum(lengths) != size
+        ):
+            raise ValueError("请核对参考音的数量和大小")
+        references = []
+        try:
+            for n in lengths:
+                references.append(self.upload("reference.wav", stream, n)["token"])
+            with self.lock:
+                return self._process(
+                    "process",
+                    {
+                        "project": args["project"],
+                        "revision": args["revision"],
+                        "kind": "speaker",
+                        "references": references,
+                        "threshold": args["threshold"],
+                    },
+                )
+        finally:
+            # Once Preview has taken ownership, these tokens no longer exist.
+            for token in references:
+                self.discard(token)
+
     def _list(self):
         items = []
         for path in self.projects.glob("*/project.json"):
@@ -154,7 +185,14 @@ class Workspace:
 
     def dispatch(self, action, arg):
         if action == "capabilities":
-            return {**cleaning.availability(), "asr": asr.availability()}
+            return {
+                **cleaning.availability(),
+                "asr": asr.availability(),
+                "multilingual": multilingual.capability(),
+                "forced": forced.capability(),
+                "speaker": speaker.capability(),
+                "overlap": overlap.capability(),
+            }
         if action in ("process", "process_status", "process_audio", "process_cancel", "process_apply"):
             return self._process(action, arg)
         if action == "list":
@@ -268,10 +306,12 @@ class Handler(BaseHTTPRequestHandler):
             ws = self.server.workspace
             action = self.path[5:]
             size = int(self.headers["Content-Length"])
-            if size < 0 or (action != "upload" and size > 2**20):
+            if size < 0 or (action not in ("upload", "enroll") and size > 2**20):
                 raise ValueError("请求大小无效")
             if action == "upload":
                 result = ws.upload(unquote(self.headers["X-Name"]), self.rfile, size)
+            elif action == "enroll":
+                result = ws.enroll(self.rfile, size, json.loads(self.headers["X-Settings"]))
             else:
                 args = json.loads(self.rfile.read(size))
                 with ws.lock:
