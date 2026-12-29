@@ -39,19 +39,25 @@ EXTRA = "speed93_12dB_600ms"
 SEED_OFFSET = 70_000
 
 
-def baseline():
-    """Use the pinned T6 code with the same local CPU weights. No checkout or fetch."""
+def baseline(commit=BASE, digest=BASE_SHA256):
+    """Use a pinned verifier with the same local CPU weights. No checkout or fetch."""
     source = subprocess.check_output(
-        ["git", "--no-optional-locks", "--no-lazy-fetch", "show", BASE + ":dataset_workbench/speaker.py"],
+        [
+            "git",
+            "--no-optional-locks",
+            "--no-lazy-fetch",
+            "show",
+            commit + ":dataset_workbench/speaker.py",
+        ],
         cwd=ROOT,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    if hashlib.sha256(source).hexdigest() != BASE_SHA256:
-        raise ValueError("T6 声纹模块与已验收版本不一致")
+    if hashlib.sha256(source).hexdigest() != digest:
+        raise ValueError("声纹模块与已验收版本不一致")
     with tempfile.TemporaryDirectory(dir=protocol.DATA, prefix="t7-baseline-") as tmp:
         path = Path(tmp) / "speaker.py"
         path.write_bytes(source)
-        spec = importlib.util.spec_from_file_location("dataset_workbench._speaker_t6", path)
+        spec = importlib.util.spec_from_file_location("dataset_workbench._speaker_baseline", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     module.MODEL_DIR = speaker.MODEL_DIR
@@ -94,8 +100,8 @@ def blind_cases(folder):
     return trials
 
 
-def check(module, audio, intervals, refs, threshold):
-    extra = {"adaptive": True} if module is speaker else {}
+def check(module, audio, intervals, refs, threshold, options=None):
+    extra = options if options is not None else ({"adaptive": True} if module is speaker else {})
     start = time.perf_counter()
     rows = module.verify(
         audio,
@@ -113,7 +119,7 @@ def check(module, audio, intervals, refs, threshold):
         if (
             row["status"] != "ok"
             or (row["start"], row["end"]) != span
-            or row["robust_status"] not in ("skipped", "unchanged", "adjusted")
+            or row["robust_status"] not in ("skipped", "unchanged", "adjusted", "guarded")
         ):
             raise ValueError(f"声纹未完成 {row['reason']}")
         if row["threshold"] != threshold or not np.isfinite([row["score"], row["raw_score"]]).all():
@@ -125,6 +131,10 @@ def check(module, audio, intervals, refs, threshold):
             raise ValueError("改判后缺少复听提示")
         if extra and row.get("adaptive_enabled") is not True:
             raise ValueError("T7 自适应复算未开启")
+        if bool(row.get("enhanced_enabled")) != bool(extra.get("enhanced")):
+            raise ValueError("T8 复算模式不一致")
+        if (row["robust_status"] == "guarded") != (row["raw_match"] and not row["match"]):
+            raise ValueError("临界复核与原声判定不一致")
     return rows, elapsed
 
 
@@ -141,7 +151,9 @@ def count(c, same, row):
     c["mixed_profile"] += int(row.get("adaptive_profile") == "mixed")
 
 
-def paired(modules, refs, cases):
+def paired(modules, refs, cases, options=None):
+    before, after = modules
+    options = options or {}
     audio = np.concatenate([x for _, _, x in cases])
     audio.flags.writeable = False
     intervals = list(pairwise(np.cumsum([0, *(len(x) for _, _, x in cases)]).tolist()))
@@ -153,23 +165,32 @@ def paired(modules, refs, cases):
         stats = {name: defaultdict(Counter) for name in modules}
         for target in protocol.VOICES:
             # Alternate first caller across all six enrollment/threshold combinations.
-            order = ("t6", "t7") if len(times["t6"]) % 2 == 0 else ("t7", "t6")
+            order = (before, after) if len(times[before]) % 2 == 0 else (after, before)
             results = {}
             for version in order:
-                rows, elapsed = check(modules[version], audio, intervals, refs[target], threshold)
+                rows, elapsed = check(
+                    modules[version],
+                    audio,
+                    intervals,
+                    refs[target],
+                    threshold,
+                    options.get(version),
+                )
                 results[version] = rows
                 times[version].append(elapsed)
-            for (label, case, _), old, new in zip(cases, results["t6"], results["t7"], strict=True):
+            for (label, case, _), old, new in zip(cases, results[before], results[after], strict=True):
                 delta = abs(old["raw_score"] - new["raw_score"])
                 if delta > 1e-6 or old["raw_match"] != new["raw_match"]:
                     raise ValueError("两版复算前的判定或分数不一致")
                 worst = max(worst, delta)
                 original.update(bytes([old["raw_match"]]))
-                count(stats["t6"][case], label == target, old)
-                count(stats["t7"][case], label == target, new)
+                count(stats[before][case], label == target, old)
+                count(stats[after][case], label == target, new)
+                if new["robust_status"] == "guarded":
+                    stats[after][case]["guarded"] += 1
                 if old["match"] != new["match"]:
                     key = "corrected" if new["match"] == (label == target) else "regressed"
-                    stats["t7"][case][key] += 1
+                    stats[after][case][key] += 1
         for version in modules:
             metrics[version][str(threshold)] = dict(stats[version])
     return {

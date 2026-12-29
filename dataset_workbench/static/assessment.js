@@ -11,8 +11,10 @@ let analysisKind, capabilities;
 
 function syncRecheck() {
   $("adaptiveVoice").disabled = !$("robustVoice").checked;
+  $("enhancedVoice").disabled = $("adaptiveVoice").disabled || !$("adaptiveVoice").checked;
 }
 $("robustVoice").onchange = syncRecheck;
+$("adaptiveVoice").onchange = syncRecheck;
 
 function chooseAnalysis(kind) {
   analysisKind = kind;
@@ -39,6 +41,7 @@ click("analyze", async () => {
   const prior = project.segments.find((s) => s.speaker_info)?.speaker_info;
   if (prior) $("robustVoice").checked = prior.robust_enabled === true;
   if (prior) $("adaptiveVoice").checked = prior.adaptive_enabled === true;
+  if (prior) $("enhancedVoice").checked = prior.enhanced_enabled === true;
   syncRecheck();
   $("mandarinVoice").textContent = "普通话合成校准 " + capabilities.speaker.mandarin_threshold.toFixed(2);
   $("defaultVoice").onclick = () => ($("similarity").value = capabilities.speaker.default_threshold);
@@ -74,6 +77,7 @@ $("analysisForm").onsubmit = (event) => {
           threshold: args.threshold,
           robust: $("robustVoice").checked,
           adaptive: $("robustVoice").checked && $("adaptiveVoice").checked,
+          enhanced: !$("enhancedVoice").disabled && $("enhancedVoice").checked,
           lengths: files.map((f) => f.size),
         };
         handle = await api("enroll", settings, new Blob(files), enrollment.signal);
@@ -102,6 +106,8 @@ function matchesVoice(info, filter) {
   if (!filter) return true;
   if (filter === "adjusted")
     return info?.status === "ok" && info.match && info.raw_match === false && info.robust_status === "adjusted";
+  if (filter === "guarded")
+    return info?.status === "ok" && !info.match && info.raw_match === true && info.robust_status === "guarded";
   if (filter === "hint") return info?.status === "ok" && info.review_hint === true;
   // Older analyses lack the reference consistency checks.
   if (filter === "steady") return voiceClass(info) === "match" && info.review_hint === false;
@@ -111,8 +117,9 @@ function metric(kind, info) {
   if (info?.status !== "ok") return info?.status === "failed" ? "失败" : "未运行";
   if (kind === "speaker") {
     const changed = matchesVoice(info, "adjusted");
-    const title = changed ? "复算后达标" : info.match ? "达到阈值" : "低于阈值";
-    const original = changed ? info.raw_score.toFixed(3) + " → " : "";
+    const guarded = matchesVoice(info, "guarded");
+    const title = guarded ? "临界复核未通过" : changed ? "复算后达标" : info.match ? "达到阈值" : "低于阈值";
+    const original = changed || guarded ? info.raw_score.toFixed(3) + " → " : "";
     return `${title} · ${original}${info.score.toFixed(3)} / ${info.threshold.toFixed(2)}${info.review_hint ? " · 需复听" : ""}`;
   }
   if (kind === "overlap")
@@ -142,7 +149,11 @@ function detail(kind, info) {
     if (kind === "speaker") {
       body += " · " + info.reference_count + " 条参考音";
       if (info.robust_reason) {
-        const mode = info.adaptive_enabled ? "自适应复算" : "常规复算";
+        const mode = info.enhanced_enabled
+          ? "自适应复算 · 噪声与临界复核"
+          : info.adaptive_enabled
+            ? "自适应复算"
+            : "常规复算";
         body +=
           "<div>" +
           mode +
@@ -171,6 +182,8 @@ function analysisResult(kind, result) {
     $("processMessage").textContent += ` 达标且无声纹提示 ${stable} 句，需复听 ${hints} 句。`;
     const adjusted = done.filter((s) => matchesVoice(s, "adjusted")).length;
     if (adjusted) $("processMessage").textContent += `其中 ${adjusted} 句复算后达标。`;
+    const guarded = done.filter((s) => matchesVoice(s, "guarded")).length;
+    if (guarded) $("processMessage").textContent += ` ${guarded} 句临界复核未通过。`;
     if (done.some((s) => s.robust_enabled)) {
       const extra = done.reduce((n, s) => n + (s.robust_attempts || 0), 0);
       $("processMessage").textContent += ` 本次额外推理 ${extra} 次。`;

@@ -111,8 +111,8 @@ class Workspace:
     def enroll(self, stream, size, args):
         """One upload transaction. A truncated body cannot leave a partial enrollment."""
         robust, adaptive = args.get("robust", False), args.get("adaptive", False)
-        if type(robust) is not bool or type(adaptive) is not bool or (adaptive and not robust):
-            raise ValueError("请核对短句声纹复算选项")
+        enhanced = args.get("enhanced", False)
+        speaker.validate_recheck(robust, adaptive, enhanced)
         lengths = args["lengths"]
         if (
             not isinstance(lengths, list)
@@ -136,6 +136,7 @@ class Workspace:
                         "threshold": args["threshold"],
                         "robust": robust,
                         "adaptive": adaptive,
+                        "enhanced": enhanced,
                     },
                 )
         finally:

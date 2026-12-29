@@ -32,7 +32,10 @@ def two_bursts(audio):
     return None
 
 
-def verification(samples, intervals, *, references, threshold, cancel, progress, details, robust, adaptive=False):
+def verification(
+    samples, intervals, *, references, threshold, cancel, progress, details, robust, adaptive=False, enhanced=False
+):
+    assert not enhanced and not adaptive
     assert len(references) == 2 and details and threshold == 0.55
     rows = []
     for i, (start, end) in enumerate(intervals):

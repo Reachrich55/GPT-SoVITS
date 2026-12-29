@@ -31,6 +31,7 @@ _WARNINGS = {
     "borderline": "分数距阈值不超过 0.05，建议试听",
     "robust_adjusted": "原声低于阈值，变速复算达标，请对照原声复听",
     "robust_failed": "短句复算失败，已保留原声判定",
+    "unstable_match": "原声达到阈值，但临界复核不稳定，请对照参考音复听",
 }
 
 
@@ -163,12 +164,26 @@ def _review(row, reference_codes, embeddings, query):
         row["reason"] += "。" + "。".join(notes) + "。"
 
 
+def _variant(row, clip, engine, checkpoint, percent):
+    checkpoint()
+    # Always resample the original clip. Never borrow neighboring speech.
+    signal = engine[1](clip.astype(np.float32), 100, percent)
+    audio = np.rint(signal).clip(-32768, 32767).astype("<i2")
+    checkpoint()
+    row["robust_attempts"] += 1
+    query = _embed(engine, audio)
+    checkpoint()
+    return query
+
+
 def _retry_short(row, clip, engine, target, references, reference_codes, checkpoint, adaptive=None):
-    """Compare two adjacent playback rates in each direction, never individual maxima."""
+    """Keep the raw verdict, and check speed stability or require a pair for promotion."""
     row.update(raw_score=row["score"], raw_match=row["match"], robust_status="skipped")
     threshold = row["threshold"]
     if row["match"]:
         row["robust_reason"] = "原声已达到阈值"
+        if row.get("enhanced_enabled") and not reference_codes:
+            adaptive.confirm_match(row, clip)
         return
     if len(clip) >= RATE:
         row["robust_reason"] = "只复算 0.5 秒至不足 1 秒的短句"
@@ -184,15 +199,7 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
         return
 
     def variant(percent):
-        checkpoint()
-        # Resample the original clip independently at each rate. Never use
-        # neighboring speech or change the waveform, timing or master.
-        signal = engine[1](clip.astype(np.float32), 100, percent)
-        audio = np.rint(signal).clip(-32768, 32767).astype("<i2")
-        checkpoint()
-        row["robust_attempts"] += 1
-        query = _embed(engine, audio)
-        checkpoint()
+        query = _variant(row, clip, engine, checkpoint, percent)
         if adaptive is not None or np.all(np.clip(references @ query, -1, 1) >= threshold):
             return query
         return None
@@ -252,6 +259,15 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
     row["reason"] = "。".join(row["warnings"]) + "。"
 
 
+def validate_recheck(robust, adaptive, enhanced):
+    if type(robust) is not bool:
+        raise ValueError("请明确选择是否开启短句声纹复算")
+    if type(adaptive) is not bool or (adaptive and not robust):
+        raise ValueError("自适应复算需要开启短句声纹复算")
+    if type(enhanced) is not bool or (enhanced and not adaptive):
+        raise ValueError("噪声与临界复核需要开启自适应复算")
+
+
 def verify(
     samples: np.ndarray,
     intervals: list[tuple[int, int]],
@@ -263,12 +279,10 @@ def verify(
     details: bool = False,
     robust: bool = False,
     adaptive: bool = False,
+    enhanced: bool = False,
 ) -> list[dict]:
     """Optional short-clip rechecking includes the original scores and review hints."""
-    if type(robust) is not bool:
-        raise ValueError("请明确选择是否开启短句声纹复算")
-    if type(adaptive) is not bool or (adaptive and not robust):
-        raise ValueError("自适应复算需要开启短句声纹复算")
+    validate_recheck(robust, adaptive, enhanced)
     details = details or robust
     if not _pcm(samples):
         raise ValueError("声纹比对需要 32 kHz 单声道 PCM16 母带")
@@ -310,7 +324,13 @@ def verify(
                     robust_rates=[],
                 )
                 if adaptive:
-                    row.update(adaptive_enabled=True, adaptive_reference_attempts=0, adaptive_profile="none")
+                    row.update(
+                        adaptive_enabled=True,
+                        adaptive_reference_attempts=0,
+                        adaptive_profile="none",
+                    )
+                if enhanced:
+                    row.update(enhanced_enabled=True)
 
     def unavailable(message, status="not_run"):
         checkpoint()
@@ -343,7 +363,11 @@ def verify(
         return unavailable(f"模型加载或注册失败（{type(exc).__name__}）", "failed")
 
     profile = None
-    if adaptive:
+    if enhanced:
+        from .speaker_enhanced import EnhancedEnrollment
+
+        profile = EnhancedEnrollment(engine, references, target, embeddings, threshold, checkpoint)
+    elif adaptive:
         from .speaker_adaptive import AdaptiveEnrollment
 
         profile = AdaptiveEnrollment(engine, references, target, embeddings, threshold, checkpoint)
@@ -366,12 +390,24 @@ def verify(
                     _review(row, reference_codes, embeddings, embedding)
                 if robust:
                     _retry_short(
-                        row, samples[start:end], engine, target, embeddings, reference_codes, checkpoint, profile
+                        row,
+                        samples[start:end],
+                        engine,
+                        target,
+                        embeddings,
+                        reference_codes,
+                        checkpoint,
+                        profile,
                     )
             except InterruptedError:
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate individual inference failures
-                row.update(status="failed", score=None, match=None, reason=f"本句声纹提取失败（{type(exc).__name__}）")
+                row.update(
+                    status="failed",
+                    score=None,
+                    match=None,
+                    reason=f"本句声纹提取失败（{type(exc).__name__}）",
+                )
         row["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
         checkpoint()
         progress(0.3 + 0.7 * (i / len(rows)), f"声纹比对 {i} / {len(rows)}")

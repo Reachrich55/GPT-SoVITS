@@ -36,9 +36,10 @@ def assess(project, args, cancel, progress, paths, temp):
     if kind == "speaker":
         robust = args.get("robust", False)
         adaptive = args.get("adaptive", False)
-        if type(robust) is not bool or type(adaptive) is not bool or (adaptive and not robust):
-            raise ValueError("请核对短句声纹复算选项")
-        params = {"threshold": args["threshold"], "references": len(paths), "robust": robust, "adaptive": adaptive}
+        enhanced = args.get("enhanced", False)
+        speaker.validate_recheck(robust, adaptive, enhanced)
+        modes = {"robust": robust, "adaptive": adaptive, "enhanced": enhanced}
+        params = {"threshold": args["threshold"], "references": len(paths), **modes}
         clips = _decode(paths, temp, cancel, lambda f, m: progress(f * 0.1, m))
         results = speaker.verify(
             project.samples,
@@ -46,8 +47,7 @@ def assess(project, args, cancel, progress, paths, temp):
             references=clips,
             threshold=params["threshold"],
             details=True,
-            robust=robust,
-            adaptive=adaptive,
+            **modes,
             cancel=cancel,
             progress=lambda f, m: progress(0.1 + f * 0.9, m),
         )
@@ -55,6 +55,7 @@ def assess(project, args, cancel, progress, paths, temp):
             info["reference_count"] = len(paths)
             info["robust_enabled"] = robust
             info["adaptive_enabled"] = adaptive
+            info["enhanced_enabled"] = enhanced
     elif kind == "overlap":
         params = {}
         results = overlap.detect(project.samples, intervals, cancel=cancel, progress=progress)

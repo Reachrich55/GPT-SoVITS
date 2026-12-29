@@ -125,6 +125,8 @@ class AdaptiveFlow(unittest.TestCase):
                 expect(page.locator("#adaptiveVoice")).to_be_disabled()
                 page.check("#robustVoice")
                 expect(page.locator("#adaptiveVoice")).to_be_enabled()
+                # Exercise the T7 mode separately from the T8 stability check.
+                page.uncheck("#enhancedVoice")
                 page.set_input_files("#references", [DATA / f"t3-yaoyao-{i}.wav" for i in (0, 1)])
                 click("#runAnalysis")
                 expect(page.locator("#applyProcess")).to_be_visible(timeout=60000)
@@ -139,6 +141,7 @@ class AdaptiveFlow(unittest.TestCase):
                 updated = ws.current.view()["segments"]
                 self.assertTrue(all(r["review"] == "pending" for r in updated))
                 self.assertEqual(updated[0]["speaker_info"]["robust_status"], "adjusted")
+                self.assertFalse(updated[0]["speaker_info"]["enhanced_enabled"])
                 self.assertEqual(updated[1]["speaker_info"]["robust_attempts"], 0)
                 self.assertFalse(updated[1]["speaker_info"]["match"])
                 click("#keep")

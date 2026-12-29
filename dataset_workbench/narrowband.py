@@ -17,6 +17,17 @@ def _counts(mask, width):
     return np.convolve(mask, np.ones(width, dtype=np.int8), mode="valid")
 
 
+def _runs(mask):
+    return np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
+
+
+def _bounds(a, b, count, samples):
+    # Use the central hop of each window. Extend edge detections to the input bounds.
+    start = (int(a) + 1) * _HOP if a else 0
+    end = (int(b) + 1) * _HOP if b < count else samples
+    return [start, end]
+
+
 def _candidates(core, floor, anchor, active, contrast):
     # Three supporting windows out of four, or two with twice the dB contrast.
     strong = anchor & (contrast >= 10 ** (_PEAK_DB / 10))
@@ -39,19 +50,52 @@ def _candidates(core, floor, anchor, active, contrast):
 
 def _confirmed(marked, support, contrast, samples):
     """A short, modest resonance must not borrow evidence from another burst."""
-    edges = np.flatnonzero(np.diff(np.r_[False, marked, False])).reshape(-1, 2)
     intervals = []
     peak = 0.0
-    for a, b in edges:
+    for a, b in _runs(marked):
         values = contrast[a:b][support[a:b]]
         if len(values) < _MIN_ANCHORS and not np.any(values >= 10 ** (_PEAK_DB / 10)):
             continue
         peak = max(peak, float(values.max()))
-        # Use the central hop of each window. Extend edge detections to the input bounds.
-        start = (int(a) + 1) * _HOP if a else 0
-        end = (int(b) + 1) * _HOP if b < len(marked) else samples
-        intervals.append([start, end])
+        intervals.append(_bounds(a, b, len(marked), samples))
     return intervals, peak
+
+
+def _localize(intervals, samples, support, contrast, floor, shape, texture, clipped):
+    """Recover masked parts of recurring bursts only in clips with a confirmed detection."""
+    confirmed = np.zeros_like(support)
+    for start, end in intervals:
+        a = max(0, start // _HOP - 1)
+        b = len(confirmed) if end == samples else end // _HOP - 1
+        confirmed[a:b] = True
+
+    # The lower quartile within the band is relatively insensitive to isolated harmonics.
+    # Only the original high-confidence frames define its typical level. A newly found
+    # burst never becomes a reference for another one.
+    reference = np.median(floor[confirmed & support])
+    relative = floor / reference
+    similar = (relative >= 0.20) & (relative <= 5) & (contrast > 0.25) & (shape > 0.03) & (texture > 0.001) & ~clipped
+    marked = confirmed | (np.convolve(similar, np.ones(5, dtype=np.int8), mode="same") >= 2)
+    # Bridge up to 48 ms of speech masking, but preserve gaps where the band falls quiet.
+    for a, b in _runs(~marked):
+        if a > 0 and b < len(marked) and b - a <= 3 and np.all(relative[a:b] >= 0.05):
+            marked[a:b] = True
+
+    # A separate, weaker interval still needs its own contrast and texture evidence.
+    evidence = similar & (relative >= 0.25) & (relative <= 4) & (shape > 0.07) & (texture > 0.01)
+    localized = []
+    for a, b in _runs(marked):
+        if not confirmed[a:b].any():
+            values = contrast[a:b][evidence[a:b]]
+            if b - a < 4 or (np.count_nonzero(values > 3) < 3 and np.count_nonzero(values >= 6) < 2):
+                continue
+        # The five-frame vote can overhang a quiet boundary by a hop on either side.
+        if relative[a] < 0.20:
+            a += 1
+        if relative[b - 1] < 0.20:
+            b -= 1
+        localized.append(_bounds(a, b, len(marked), samples))
+    return localized
 
 
 def detect(audio: np.ndarray) -> dict | None:
@@ -102,6 +146,7 @@ def detect(audio: np.ndarray) -> dict | None:
     intervals, peak = _confirmed(marked, support, contrast, len(audio))
     if not intervals:
         return None
+    intervals = _localize(intervals, len(audio), support, contrast, floor, shape, texture, clipped)
     peak_db = 10 * np.log10(peak)
     return {
         "intervals": intervals,
@@ -109,7 +154,8 @@ def detect(audio: np.ndarray) -> dict | None:
         "threshold": _CONTRAST_DB,
         "reason": (
             f"疑似 900–1500 Hz 窄带噪声 {len(intervals)} 处，带内低四分位功率最高比两侧频带高 {peak_db:.1f} dB"
-            f"（阈值 {_CONTRAST_DB:g} dB）。每处至少有 {_MIN_ANCHORS} 个有效窗或峰值达到 {_PEAK_DB:g} dB。"
+            f"（阈值 {_CONTRAST_DB:g} dB）。先找至少有 {_MIN_ANCHORS} 个有效窗或峰值达到 {_PEAK_DB:g} dB 的区间，"
+            "再按本句相近的带内功率补查其他疑点。"
             "人声共振也可能触发，请试听核对"
         ),
     }
