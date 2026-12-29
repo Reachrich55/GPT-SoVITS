@@ -31,6 +31,7 @@ const labels = {
   broadband: "强宽带噪声",
   weak_noise: "持续底噪",
   intermittent: "间歇噪声",
+  narrowband: "窄带噪声",
   speaker_hint: "声纹需复听",
 };
 const esc = (value) =>
@@ -334,12 +335,16 @@ function filters() {
   const roles = [...new Set(project.segments.map((s) => s.speaker))].filter(Boolean);
   options("role", [["", "全部角色"], ...roles.map((r) => [r, r])], true);
   const issues = new Set(project.segments.flatMap((s) => s.flags.map((f) => f.type)));
+  if (issues.has("narrowband")) issues.add("intermittent");
   options(
     "flag",
     [
       ["", "全部异常类型"],
       ["any", "仅看有异常"],
       ...Array.from(issues, (t) => [t, labels[t] || t]),
+      ...(project.segments.some((s) => s.intermittent_info?.breath_like)
+        ? [["breath_like", "气声候选（不计分）"]]
+        : []),
       ["music_absent", "未听出残余音乐"],
       ["music_not_run", "音乐尚未检查"],
     ],
@@ -360,6 +365,8 @@ function visible() {
       matchesVoice(s.speaker_info, voice) &&
       (!flag ||
         flag === "music_" + (s.music_info?.status || "not_run") ||
+        (flag === "breath_like" && s.intermittent_info?.breath_like) ||
+        (flag === "intermittent" && s.intermittent_info?.intervals?.length) ||
         s.flags.some((f) => flag === "any" || f.type === flag)) &&
       (!q || (s.text + " " + s.subtitle).toLowerCase().includes(q)),
   );
@@ -589,6 +596,10 @@ function draw() {
       g.fillStyle = "#e1b7ff";
       g.fillRect(x(lo), h - 13, span, 5);
     }
+    for (const [lo, hi] of current.intermittent_info?.sources?.narrowband?.intervals || []) {
+      g.fillStyle = "#ff99c8";
+      g.fillRect(x(lo), h - 13, Math.max(1, x(hi) - x(lo)), 5);
+    }
     for (const [lo, hi] of current.overlap_info?.intervals || []) {
       g.fillStyle = "#f69f453e";
       g.fillRect(x(lo), 19, x(hi) - x(lo), h - 19);
@@ -761,6 +772,12 @@ click("stop", stop);
 function renderNoise(s) {
   const info = s.intermittent_info;
   const spans = info?.intervals || [];
+  if (info?.breath_like) {
+    const note = document.createElement("span");
+    note.className = "muted";
+    note.textContent = info.breath_like.reason;
+    $("issues").append(note);
+  }
   $("noiseReview").hidden = !spans.length;
   if (!spans.length) {
     if (info?.status === "not_run" && info.reason) {
@@ -772,10 +789,20 @@ function renderNoise(s) {
     return;
   }
   $("wave").title += "紫色区域表示疑似间歇噪声。";
+  const narrow = info.sources?.narrowband?.intervals || [];
+  if (narrow.length) $("wave").title += "粉色线段表示疑似 900–1500 Hz 窄带噪声。";
+  $("noiseTitle").textContent = narrow.length
+    ? info.sources.intermittent
+      ? "间歇与窄带噪声"
+      : "窄带噪声 · 900–1500 Hz"
+    : "间歇噪声";
   $("noiseTotal").textContent = `${spans.length} 处 · 共 ${(info.duration_samples / rate).toFixed(3)} 秒`;
   options(
     "noiseSpan",
-    spans.map(([a, b], i) => [String(i), clock(a) + " – " + clock(b)]),
+    spans.map(([a, b], i) => [
+      String(i),
+      clock(a) + " – " + clock(b) + (narrow.some(([x, y]) => a < y && b > x) ? " 窄带" : ""),
+    ]),
   );
 }
 click("playNoise", async () => {

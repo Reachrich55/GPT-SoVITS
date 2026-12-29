@@ -57,11 +57,16 @@ def main():
         "weak_noise",
         "intermittent",
         "t6_integration",
+        "t7_noise",
+        "narrowband",
     ):
         tests = unittest.defaultTestLoader.discover(str(TESTS), pattern=f"test_{group}.py")
         if not tests.countTestCases():
             raise RuntimeError(f"未找到测试组 {group}")
         suite.addTests(tests)
+    # Only the controlled verification tests belong in this process. The CPU
+    # integration test requires ERes2NetV2 and runs in the full test suite.
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromName("test_speaker_t7.AdaptiveTests"))
     result = unittest.TextTestRunner().run(suite)
     return 0 if result.wasSuccessful() and not result.skipped else 1
 

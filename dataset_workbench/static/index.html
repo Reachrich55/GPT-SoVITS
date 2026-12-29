@@ -183,7 +183,7 @@
           </form>
           <div id="assessmentSummary" hidden></div>
           <div id="noiseReview" hidden>
-            <div class="flex"><strong>间歇噪声</strong><span id="noiseTotal"></span></div>
+            <div class="flex"><strong id="noiseTitle">间歇噪声</strong><span id="noiseTotal"></span></div>
             <div class="flex">
               <select id="noiseSpan" aria-label="选择间歇噪声疑点"></select>
               <button id="playNoise" title="在本句内前后各带 250 毫秒试听">试听疑点</button>
@@ -411,9 +411,10 @@
             <button type="button" id="mandarinVoice">普通话合成校准</button>
           </div>
           <label class="toggle"><input id="robustVoice" type="checkbox" checked />短句声纹复算</label>
+          <label class="toggle"><input id="adaptiveVoice" type="checkbox" checked />自适应复算</label>
           <p class="muted">
             原声低于阈值时，对 0.5 秒至不足 1
-            秒的短句做额外比对。耗时会增加，保留原始分数。复算后达标的句子仍需试听确认。
+            秒的短句做额外比对。自适应模式根据原始分数选择是否继续，关闭后沿用原有复算规则。复算后达标的句子仍需试听确认。
           </p>
           <p class="muted">
             普通话预设仅在三种合成音色上校准。短句加噪、变速可能造成误排除，请先用已知样例校准。只用有权使用的干净独白，建议每条

@@ -79,6 +79,7 @@ async function playPending() {
   if (end < s.end) issues.unshift("本句较长，仅播放前 180 秒。请返回编辑检查后续内容。");
   $("deskKeep").disabled = invalid || end < s.end;
   $("deskIssues").classList.toggle("flagged", Boolean(issues.length));
+  if (noise?.breath_like) issues.push(noise.breath_like.reason);
   $("deskIssues").textContent = issues.join("\n") || "现有检查未发现异常，请试听确认。";
   desk.scrollTop = 0;
   desk.focus({ preventScroll: true });

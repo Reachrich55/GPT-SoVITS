@@ -9,6 +9,11 @@ Object.assign(taskNames, {
 const analysisTitles = { forced: "强制对齐", speaker: "声纹", overlap: "串音" };
 let analysisKind, capabilities;
 
+function syncRecheck() {
+  $("adaptiveVoice").disabled = !$("robustVoice").checked;
+}
+$("robustVoice").onchange = syncRecheck;
+
 function chooseAnalysis(kind) {
   analysisKind = kind;
   for (const button of document.querySelectorAll("[data-kind]")) {
@@ -33,6 +38,8 @@ click("analyze", async () => {
   // Keep the previous choice for reanalysis, including pre-T6 projects.
   const prior = project.segments.find((s) => s.speaker_info)?.speaker_info;
   if (prior) $("robustVoice").checked = prior.robust_enabled === true;
+  if (prior) $("adaptiveVoice").checked = prior.adaptive_enabled === true;
+  syncRecheck();
   $("mandarinVoice").textContent = "普通话合成校准 " + capabilities.speaker.mandarin_threshold.toFixed(2);
   $("defaultVoice").onclick = () => ($("similarity").value = capabilities.speaker.default_threshold);
   $("mandarinVoice").onclick = () => ($("similarity").value = capabilities.speaker.mandarin_threshold);
@@ -66,6 +73,7 @@ $("analysisForm").onsubmit = (event) => {
           revision: project.revision,
           threshold: args.threshold,
           robust: $("robustVoice").checked,
+          adaptive: $("robustVoice").checked && $("adaptiveVoice").checked,
           lengths: files.map((f) => f.size),
         };
         handle = await api("enroll", settings, new Blob(files), enrollment.signal);
@@ -133,8 +141,17 @@ function detail(kind, info) {
     if (kind === "overlap") body += intervals(info);
     if (kind === "speaker") {
       body += " · " + info.reference_count + " 条参考音";
-      if (info.robust_reason) body += "<div>" + esc(info.robust_reason) + "</div>";
-      else if (info.robust_enabled === false) body += "<div>未启用短句声纹复算</div>";
+      if (info.robust_reason) {
+        const mode = info.adaptive_enabled ? "自适应复算" : "常规复算";
+        body +=
+          "<div>" +
+          mode +
+          " · " +
+          (info.robust_attempts || 0) +
+          " 次额外推理 · " +
+          esc(info.robust_reason) +
+          "</div>";
+      } else if (info.robust_enabled === false) body += "<div>未启用短句声纹复算</div>";
     }
   }
   return '<div class="muted">' + body + "</div>";
@@ -154,6 +171,10 @@ function analysisResult(kind, result) {
     $("processMessage").textContent += ` 达标且无声纹提示 ${stable} 句，需复听 ${hints} 句。`;
     const adjusted = done.filter((s) => matchesVoice(s, "adjusted")).length;
     if (adjusted) $("processMessage").textContent += `其中 ${adjusted} 句复算后达标。`;
+    if (done.some((s) => s.robust_enabled)) {
+      const extra = done.reduce((n, s) => n + (s.robust_attempts || 0), 0);
+      $("processMessage").textContent += ` 本次额外推理 ${extra} 次。`;
+    }
   }
   $("previewRows").innerHTML = result.rows
     .map((s, i) => {

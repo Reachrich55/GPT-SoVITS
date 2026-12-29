@@ -163,7 +163,7 @@ def _review(row, reference_codes, embeddings, query):
         row["reason"] += "。" + "。".join(notes) + "。"
 
 
-def _retry_short(row, clip, engine, target, references, reference_codes, checkpoint):
+def _retry_short(row, clip, engine, target, references, reference_codes, checkpoint, adaptive=None):
     """Compare two adjacent playback rates in each direction, never individual maxima."""
     row.update(raw_score=row["score"], raw_match=row["match"], robust_status="skipped")
     threshold = row["threshold"]
@@ -176,7 +176,10 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
     if reference_codes:
         row["robust_reason"] = "参考音有疑点，未复算"
         return
-    if threshold + REVIEW_MARGIN >= 1:
+    if adaptive is not None and row["score"] < threshold - adaptive.max_deficit:
+        row["robust_reason"] = "原声分数低于阈值超过 0.20，跳过变速复算"
+        return
+    if adaptive is None and threshold + REVIEW_MARGIN >= 1:
         row["robust_reason"] = "当前阈值不允许额外的确认余量"
         return
 
@@ -190,24 +193,27 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
         row["robust_attempts"] += 1
         query = _embed(engine, audio)
         checkpoint()
-        if np.all(np.clip(references @ query, -1, 1) >= threshold):
+        if adaptive is not None or np.all(np.clip(references @ query, -1, 1) >= threshold):
             return query
         return None
 
     best = threshold + REVIEW_MARGIN
     selected = []
     try:
-        for first, second in ((96, 94), (104, 106)):
-            a = variant(first)
-            if a is None:
-                continue
-            b = variant(second)
-            if b is None:
-                continue
-            score = float(np.clip(target @ _unit(a + b), -1, 1))
-            if score > best + 1e-12:
-                best = score
-                selected = [first, second]
+        if adaptive is not None:
+            best, selected = adaptive.recheck(row, clip, variant)
+        else:
+            for first, second in ((96, 94), (104, 106)):
+                a = variant(first)
+                if a is None:
+                    continue
+                b = variant(second)
+                if b is None:
+                    continue
+                score = float(np.clip(target @ _unit(a + b), -1, 1))
+                if score > best + 1e-12:
+                    best = score
+                    selected = [first, second]
     except InterruptedError:
         raise
     except Exception:  # noqa: BLE001 - keep the prior verdict and protect reference data
@@ -215,14 +221,24 @@ def _retry_short(row, clip, engine, target, references, reference_codes, checkpo
         code = "robust_failed"
     else:
         if not selected:
-            row.update(robust_status="unchanged", robust_reason="变速复算未满足多参考和分数余量要求，保留原判")
+            note = "变速复算未满足多参考和分数余量要求，保留原判"
+            if adaptive is not None:
+                note = "未通过两档变速和多参考一致性检查，保留原判"
+            row.update(robust_status="unchanged", robust_reason=note)
             return
+        rates = f"{selected[0]}% 与 {selected[1]}%"
+        note = f"{rates} 两档均通过每条参考音，合并分数与阈值之差大于 0.05"
+        if adaptive is not None:
+            label = (
+                "原始与加噪参考融合，合并分数高出阈值 0.05 以上" if row["adaptive_profile"] == "mixed" else "原始参考"
+            )
+            note = f"{label}，{rates} 两档均达标，合并结果通过每条参考音，请复听原声"
         row.update(
             score=best,
             match=True,
             robust_status="adjusted",
             robust_rates=selected,
-            robust_reason=f"{selected[0]}% 与 {selected[1]}% 两档均通过每条参考音，合并分数与阈值之差大于 0.05",
+            robust_reason=note,
         )
         # These hints refer to the original decision, before speed compensation.
         row["warnings"] = [
@@ -246,10 +262,13 @@ def verify(
     progress: Callable[[float, str], None],
     details: bool = False,
     robust: bool = False,
+    adaptive: bool = False,
 ) -> list[dict]:
     """Optional short-clip rechecking includes the original scores and review hints."""
     if type(robust) is not bool:
         raise ValueError("请明确选择是否开启短句声纹复算")
+    if type(adaptive) is not bool or (adaptive and not robust):
+        raise ValueError("自适应复算需要开启短句声纹复算")
     details = details or robust
     if not _pcm(samples):
         raise ValueError("声纹比对需要 32 kHz 单声道 PCM16 母带")
@@ -290,6 +309,8 @@ def verify(
                     robust_attempts=0,
                     robust_rates=[],
                 )
+                if adaptive:
+                    row.update(adaptive_enabled=True, adaptive_reference_attempts=0, adaptive_profile="none")
 
     def unavailable(message, status="not_run"):
         checkpoint()
@@ -321,6 +342,11 @@ def verify(
     except Exception as exc:  # noqa: BLE001 - keep native runtime paths and buffers out of saved results
         return unavailable(f"模型加载或注册失败（{type(exc).__name__}）", "failed")
 
+    profile = None
+    if adaptive:
+        from .speaker_adaptive import AdaptiveEnrollment
+
+        profile = AdaptiveEnrollment(engine, references, target, embeddings, threshold, checkpoint)
     for i, row in enumerate(rows, 1):
         checkpoint()
         started = perf_counter()
@@ -339,7 +365,9 @@ def verify(
                 if details:
                     _review(row, reference_codes, embeddings, embedding)
                 if robust:
-                    _retry_short(row, samples[start:end], engine, target, embeddings, reference_codes, checkpoint)
+                    _retry_short(
+                        row, samples[start:end], engine, target, embeddings, reference_codes, checkpoint, profile
+                    )
             except InterruptedError:
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate individual inference failures

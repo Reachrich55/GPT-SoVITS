@@ -149,6 +149,8 @@ class SyntheticReview(unittest.TestCase):
                 click("#analyze")
                 click("#enroll")
                 expect(page.locator("#robustVoice")).to_be_checked()
+                # Keep testing the original two-rate consensus independently of T7.
+                page.uncheck("#adaptiveVoice")
                 page.set_input_files("#references", REFERENCES)
                 click("#runAnalysis")
                 expect(page.locator("#applyProcess")).to_be_visible(timeout=60000)
@@ -167,6 +169,7 @@ class SyntheticReview(unittest.TestCase):
                     [r["speaker_info"]["match"] for r in rows[:6]], [False, False, True, True, False, False]
                 )
                 info = rows[2]["speaker_info"]
+                self.assertFalse(info["adaptive_enabled"])
                 self.assertFalse(info["raw_match"])
                 self.assertTrue(info["review_hint"])
                 self.assertGreater(info["score"], info["threshold"] + 0.05)

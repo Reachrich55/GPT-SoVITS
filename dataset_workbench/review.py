@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-VERSION = 3
+VERSION = 4
 ALERT = 50
 OCR_MIN = 0.85
 
@@ -17,6 +17,7 @@ WEIGHTS = {
     "broadband": ("signal", 60),
     "weak_noise": ("signal", 50),
     "intermittent": ("signal", 50),
+    "narrowband": ("signal", 50),
     "short": ("timing", 35),
     "long": ("timing", 35),
     "edge_silence": ("timing", 15),

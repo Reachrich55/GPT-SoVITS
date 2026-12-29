@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from . import intermittent, review
+from . import breath, intermittent, narrowband, review
 from .broadband import strong_broadband, weak_noise
 from .export import RATE, field_errors
 
@@ -62,9 +62,7 @@ def _check_audio(segment, samples, limits, broadband_cache):
     if clipped >= count:
         _flag(segment, "clipping", f"疑似削波，{clipped} 个采样点达到 PCM16 满幅，阈值 {count} 点", clipped, count)
     if (start, end) not in broadband_cache:
-        audio = samples[start:end]
-        strong = strong_broadband(audio)
-        broadband_cache[start, end] = (strong, None if strong else weak_noise(audio), _noise_spans(audio, start))
+        broadband_cache[start, end] = inspect_noise(samples[start:end], start)
     strong, hint, noise = broadband_cache[start, end]
     if strong:
         _flag(segment, "broadband", "疑似强宽带噪声，至少一半有效抽样窗呈宽频平坦谱，请试听核对", True, "≥50%")
@@ -72,10 +70,8 @@ def _check_audio(segment, samples, limits, broadband_cache):
         segment["metrics"]["noise_floor_dbfs"] = hint["floor_dbfs"]
         _flag(segment, "weak_noise", hint["reason"], hint["value"], hint["threshold"])
     segment["intermittent_info"] = noise
-    if noise["intervals"]:
-        _flag(
-            segment, "intermittent", noise["reason"], noise["value"], noise["threshold"], intervals=noise["intervals"]
-        )
+    for kind, item in noise.get("sources", {}).items():
+        _flag(segment, kind, item["reason"], item["value"], item["threshold"], intervals=item["intervals"])
     limit = limits["edge_silence_ms"]
     for label, a, b in (("句首", start, first), ("句尾", last, end)):
         ms = (b - a) / _SAMPLES_PER_MS
@@ -83,23 +79,51 @@ def _check_audio(segment, samples, limits, broadband_cache):
             _flag(segment, "edge_silence", f"{label}连续静音 {ms:g} ms，阈值 {limit:g} ms", ms, limit, (a, b))
 
 
-def _noise_spans(audio, start):
-    """Convert the detector's relative ranges to half-open master sample positions once."""
+def _on_master(result, start):
+    return {**result, "intervals": [[start + a, start + b] for a, b in result["intervals"]]}
+
+
+def _union(sources):
+    """Merge only for playback. The flags retain disjoint per-detector evidence."""
+    spans = []
+    for a, b in sorted(span for entry in sources.values() for span in entry["intervals"]):
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(b, spans[-1][1])
+        else:
+            spans.append([a, b])
+    return spans
+
+
+def inspect_noise(audio, start=0):
+    """Run the model-free checks once for this immutable PCM16 master interval."""
+    strong = strong_broadband(audio)
+    hint = None if strong else weak_noise(audio)
     if not intermittent.MIN_SAMPLES <= len(audio) <= intermittent.MAX_SAMPLES:
         reason = "片段过短" if len(audio) < intermittent.MIN_SAMPLES else "请先分段"
-        return {"status": "not_run", "reason": "间歇噪声未检查，" + reason, "intervals": []}
-    result = intermittent.detect(audio)
-    if not result:
-        return {"status": "ok", "intervals": [], "duration_samples": 0}
-    spans = [[start + a, start + b] for a, b in result["intervals"]]
-    return {
-        "status": "ok",
-        "intervals": spans,
-        "duration_samples": sum(b - a for a, b in spans),
-        "reason": result["reason"],
-        "value": result["value"],
-        "threshold": result["threshold"],
-    }
+        return strong, hint, {"status": "not_run", "reason": "间歇噪声未检查，" + reason, "intervals": []}
+    broad = intermittent.detect(audio)
+    narrow = narrowband.detect(audio)
+    sources = {}
+    info = {"status": "ok", "sources": sources}
+    guard = breath.coupled(audio) if not strong and (hint or broad) else None
+    if guard:
+        # Keep the original indications available for audit. The narrowband
+        # detector is independent and cannot be suppressed by this decision.
+        info["breath_like"] = {**guard, "weak_noise": hint, "intermittent": _on_master(broad, start) if broad else None}
+        hint = None
+    elif broad:
+        sources["intermittent"] = _on_master(broad, start)
+    if narrow:
+        sources["narrowband"] = _on_master(narrow, start)
+
+    spans = _union(sources)
+    info.update(intervals=spans, duration_samples=sum(b - a for a, b in spans))
+    if sources:
+        info["reason"] = "。".join(s["reason"] for s in sources.values())
+        if len(sources) == 1:
+            item = next(iter(sources.values()))
+            info.update(value=item["value"], threshold=item["threshold"])
+    return strong, hint, info
 
 
 def _check_overlaps(segments):
