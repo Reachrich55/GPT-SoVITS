@@ -113,6 +113,16 @@ def analyze(project: dict, samples: np.ndarray) -> None:
         segment["metrics"] = {}
         start, end = segment["start"], segment["end"]
         text = segment.get("text")
+        result = segment.get("asr_info")
+        if result:
+            status = result["status"]
+            if (start, end) != (result["start"], result["end"]) or segment["language"] != "ZH":
+                _flag(segment, "asr_stale", "识别时的切点或语种与当前不同，请重新核对", status, "当前区间")
+            elif status != "done":
+                label = {"not_run": "识别未运行", "empty": "识别为空", "failed": "识别失败"}[status]
+                _flag(segment, "asr_" + status, f"{label}，{result['reason']}", status, "done")
+            elif text and segment.get("asr") and text.strip() != segment["asr"]:
+                _flag(segment, "asr_diff", "校订文和识别文不同，已保留校订文，请试听核对", status, "文本一致")
         for field, error in field_errors(segment).items():
             if field == "text" and (not isinstance(text, str) or not text.strip()):
                 reason = "翻译仅供参考，请录入原语台词" if segment.get("reference_only") else "训练文本为空，请录入台词"
@@ -122,6 +132,9 @@ def analyze(project: dict, samples: np.ndarray) -> None:
 
         if segment.get("clamped"):
             original = segment.get("original_samples")
+            if original and segment.get("alignment"):
+                shift = segment["alignment"]["offset_ms"] * _SAMPLES_PER_MS
+                original = [sample + shift for sample in original]
             source = f"原始区间 [{original[0]}, {original[1]})" if original else "原始区间"
             reason = f"{source} 越界，当前区间为 [{start}, {end})，请核对切点"
             _flag(segment, "clamped", reason, original, [0, len(samples)])

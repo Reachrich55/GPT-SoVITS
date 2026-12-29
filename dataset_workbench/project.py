@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import uuid
 import wave
@@ -130,7 +131,7 @@ def _initialize(info, pid, directory, speaker, language, reference_only):
     warnings = list(info["warnings"])
     if not segments:
         segments.append(_new_segment(speaker, language, 0, frames))
-        warnings.append("无可用字幕，未运行 ASR。请手动拆分并录入台词。")
+        warnings.append("未导入字幕。可手工标注，或选择静音分段和普通话识别（ASR）。")
     if reference_only and cues:
         warnings.append("翻译仅作参考，请填写音频中的原语台词。")
     checks = {
@@ -140,6 +141,8 @@ def _initialize(info, pid, directory, speaker, language, reference_only):
         "vad": "not_run",
         "asr": "not_run",
         "separation": "not_run",
+        "dereverb": "not_run",
+        "alignment": "not_run",
         "speaker": "not_run",
         "overlap": "not_run",
     }
@@ -170,6 +173,17 @@ def _bounds(start, end, frames):
         raise ValueError(f"切点必须是整数，且满足 0 ≤ 起点 < 终点 ≤ {frames}")
 
 
+def _record(data, action, before, after, **extra):
+    if action != "undo":
+        data["undo"].append(len(data["history"]))
+    data["history"].append(
+        {"action": action, "at": now(), "before": _snapshot(before), "after": _snapshot(after), **extra}
+    )
+    replaced = {s["id"] for s in before}
+    data["segments"] = [s for s in data["segments"] if s["id"] not in replaced] + after
+    return after[0]["id"] if after else data["segments"][0]["id"]
+
+
 def _change(data, request):
     """Keep inverse edits as well as revisions, including after undo and reopen."""
     action = request["action"]
@@ -182,6 +196,8 @@ def _change(data, request):
         revision = data["history"][data["undo"].pop()]
         before = revision["after"]
         after = copy.deepcopy(revision["before"])
+        for key, value in revision.get("previous", {}).items():
+            data[key] = copy.deepcopy(value)
     elif action == "add":
         start, end = request["start"], request["end"]
         _bounds(start, end, frames)
@@ -210,8 +226,25 @@ def _change(data, request):
             if (row["start"], row["end"]) != (before[0]["start"], before[0]["end"]):
                 _bounds(row["start"], row["end"], frames)
                 row["clamped"] = False
+                row["boundary_locked"] = True
+            if row["text"] != before[0]["text"]:
+                row["text_edited"] = True
             if row != before[0]:
                 row["review"] = "pending"
+        elif action == "restore":
+            if row["source"] != "subtitle" or row.get("split_from") or not row.get("original_samples"):
+                raise ValueError("仅可还原完整字幕句的导入切点")
+            raw = row["original_samples"]
+            a, b = (max(0, min(x, frames)) for x in raw)
+            _bounds(a, b, frames)
+            row.update(start=a, end=b, clamped=raw != [a, b], boundary_locked=False, review="pending")
+            row.pop("alignment", None)
+        elif action == "adopt":
+            if not row.get("asr") or row.get("asr_info", {}).get("status") != "done":
+                raise ValueError("本句没有可采用的识别候选")
+            if row["language"] != "ZH" or [row["start"], row["end"]] != [row["asr_info"][k] for k in ("start", "end")]:
+                raise ValueError("切点或语种已改变，请按当前区间重新识别")
+            row.update(text=row["asr"], text_edited=True, review="pending")
         elif action == "split":
             at = request["at"]
             if type(at) is not int or not row["start"] < at < row["end"]:
@@ -219,6 +252,9 @@ def _change(data, request):
             pos = request.get("position", len(row["text"]))
             if type(pos) is not int or not 0 <= pos <= len(row["text"]):
                 raise ValueError("台词拆分位置无效")
+            row.update(boundary_locked=True, split_from=row["id"], text_edited=True, asr=None)
+            row.pop("asr_info", None)
+            row.pop("alignment", None)
             right = dict(row, id=identifier(), start=at, text=row["text"][pos:].lstrip(), review="pending")
             row.update(end=at, text=row["text"][:pos].rstrip(), review="pending")
             after.append(right)
@@ -231,6 +267,9 @@ def _change(data, request):
             before.append(other)
             joiner = " " if row["language"] == "EN" else ""
             origins = list(dict.fromkeys(row["source_ids"] + other["source_ids"]))
+            row.update(boundary_locked=True, text_edited=True, asr=None)
+            row.pop("asr_info", None)
+            row.pop("alignment", None)
             row.update(
                 end=max(row["end"], other["end"]),
                 review="pending",
@@ -246,12 +285,7 @@ def _change(data, request):
             _bounds(row["start"], row["end"], frames)
         else:
             raise ValueError("未知的编辑操作")
-    if action != "undo":
-        data["undo"].append(len(data["history"]))
-    data["history"].append({"action": action, "at": now(), "before": _snapshot(before), "after": _snapshot(after)})
-    replaced = {s["id"] for s in before}
-    data["segments"] = [s for s in segments if s["id"] not in replaced] + after
-    return after[0]["id"] if after else data["segments"][0]["id"]
+    return _record(data, action, before, after)
 
 
 class Project:
@@ -262,11 +296,26 @@ class Project:
         self._recheck(data)
 
     def _recheck(self, data):
+        # Older T1 revisions predate the explicit manual-boundary marker.
+        # Also handle rows resurrected by undoing a T1 operation in T2.
+        for row in data["segments"]:
+            raw = row.get("original_samples")
+            if row["source"] == "subtitle" and raw and not row.get("alignment") and "boundary_locked" not in row:
+                expected = [min(len(self.samples), max(0, t)) for t in raw]
+                if [row["start"], row["end"]] != expected:
+                    row["boundary_locked"] = True
+                    if any(
+                        h["action"] == "split" and any(s["id"] == row["id"] for s in h["after"])
+                        for h in data["history"]
+                    ):
+                        row["split_from"] = row["id"]
         data["segments"].sort(key=lambda s: (s["start"], s["end"], s["id"]))
         analyze(data, self.samples)
 
     @classmethod
-    def create(cls, root: Path, source: Path, *, speaker="spk01", language="ZH", reference_only=False, **options):
+    def create(
+        cls, root: Path, source: Path, *, speaker="spk01", language="ZH", reference_only=False, prepared=None, **options
+    ):
         if not isinstance(speaker, str) or not speaker.strip() or language not in LANGUAGES:
             raise ValueError("请设置角色和音频语种")
         pid = identifier()
@@ -274,8 +323,16 @@ class Project:
         with tempfile.TemporaryDirectory(dir=root, prefix=".import-") as tmp:
             stage = Path(tmp)
             (stage / "audio").mkdir()
-            info = media.prepare(source, stage / MASTER, **options)
+            if prepared is None:
+                info = media.prepare(source, stage / MASTER, **options)
+            else:
+                # A validated server-side preview is the exact audio the user approved.
+                audio, info = prepared
+                shutil.copyfile(audio, stage / MASTER)
             data = _initialize(info, pid, stage, speaker.strip(), language, reference_only)
+            if prepared is not None:
+                for key in ("separation", "dereverb"):
+                    data["checks"][key] = info["source"]["cleaning"][key]["status"]
             project = cls(stage, data)
             _save(stage, data)
             stage.rename(root / pid)
@@ -294,25 +351,71 @@ class Project:
             raise ValueError("工程标识或版本不匹配")
         return cls(directory, data)
 
-    def edit(self, request):
+    def _candidate(self, revision):
         saved = json.loads((self.directory / "project.json").read_bytes())
-        if request["revision"] != self.data["revision"] or saved["revision"] != self.data["revision"]:
+        if revision != self.data["revision"] or saved["revision"] != self.data["revision"]:
             raise ValueError("工程已更新，请重新打开后再编辑")
-        candidate = copy.deepcopy(self.data)
+        return copy.deepcopy(self.data)
+
+    def edit(self, request):
+        candidate = self._candidate(request["revision"])
         selected = _change(candidate, request)
+        self._commit(candidate, request["action"])
+        return selected
+
+    def apply(self, revision, proposal):
+        """Accept only a server-generated proposal, with a single reversible history entry."""
+        candidate = self._candidate(revision)
+        original = {s["id"]: s for s in candidate["segments"]}
+        before = [original[sid] for sid in proposal["replace"]]
+        previous = {k: candidate[k] for k in ("checks", "warnings")}
+        candidate["checks"] = {**candidate["checks"], **proposal["checks"]}
+        if proposal["action"] == "draft":
+            candidate["warnings"] = [
+                w for w in candidate["warnings"] if not w.startswith(("无可用字幕，未运行 ASR", "未导入字幕。"))
+            ]
+        selected = _record(
+            candidate,
+            proposal["action"],
+            before,
+            copy.deepcopy(proposal["rows"]),
+            previous=previous,
+            parameters=proposal["parameters"],
+        )
+        self._commit(candidate, proposal["action"])
+        return selected
+
+    def _commit(self, candidate, action):
         candidate["revision"] += 1
         candidate["updated"] = now()
-        if request["action"] != "review":
+        if action != "review":
             self._recheck(candidate)
         else:
             candidate["segments"].sort(key=lambda s: (s["start"], s["end"], s["id"]))
         _save(self.directory, candidate)
         self.data = candidate
-        return selected
 
     def view(self):
         return {
             **{k: v for k, v in self.data.items() if k not in ("history", "undo", "cues")},
             "can_undo": bool(self.data["undo"]),
+            "has_cues": bool(self.data["cues"]),
+            "can_draft": self.can_draft(),
             "directory": str(self.directory),
         }
+
+    def can_draft(self):
+        rows = self.data["segments"]
+        if self.data["cues"] or len(rows) != 1:
+            return False
+        row = rows[0]
+        return (
+            row["source"] == "manual"
+            and not row["text"]
+            and not row.get("text_edited")
+            and not row.get("boundary_locked")
+            and not row.get("asr_info")
+            and row["review"] == "pending"
+            and row["start"] == 0
+            and row["end"] == len(self.samples)
+        )

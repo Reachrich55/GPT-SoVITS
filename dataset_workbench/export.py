@@ -175,9 +175,25 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
     checks = project.get("checks", {})
     with (stage / "review.csv").open("x", encoding="utf-8-sig", newline="") as output:
         rows = csv.writer(output)
-        rows.writerow([*fields, "file", "reason", "flags", "checks"])
+        rows.writerow(
+            [
+                *fields,
+                "file",
+                "reason",
+                "flags",
+                "checks",
+                "subtitle",
+                "asr",
+                "asr_status",
+                "asr_reason",
+                "asr_inferred",
+                "original_samples",
+                "alignment",
+            ]
+        )
         for row in project["segments"]:
             sid = row["id"]
+            recognition = row.get("asr_info", {})
             rows.writerow(
                 [
                     *(_csv_cell(row.get(key)) for key in fields),
@@ -185,6 +201,13 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                     reasons.get(sid, ""),
                     json.dumps(row.get("flags", []), ensure_ascii=False),
                     json.dumps(checks, ensure_ascii=False),
+                    _csv_cell(row.get("subtitle", "")),
+                    _csv_cell(row.get("asr", "")),
+                    recognition.get("status", "not_run"),
+                    _csv_cell(recognition.get("reason", "")),
+                    recognition.get("inferred", False),
+                    json.dumps(row.get("original_samples")),
+                    json.dumps(row.get("alignment"), ensure_ascii=False),
                 ]
             )
 
@@ -198,6 +221,22 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
         "checks": checks,
         "thresholds": project.get("thresholds", {}),
         "warnings": project.get("warnings", []),
+        "annotations": [
+            {
+                k: row.get(k)
+                for k in (
+                    "id",
+                    "source",
+                    "source_ids",
+                    "original_ms",
+                    "original_samples",
+                    "alignment",
+                    "asr_info",
+                    "reference_only",
+                )
+            }
+            for row in project["segments"]
+        ],
         **{key: plan[key] for key in ("count", "frames", "files", "skipped", "speakers")},
     }
     (stage / "manifest.json").write_text(

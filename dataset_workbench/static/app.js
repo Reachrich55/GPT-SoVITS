@@ -15,6 +15,11 @@ const labels = {
   short: "过短",
   long: "过长",
   edge_silence: "首尾静音",
+  asr_failed: "识别失败",
+  asr_empty: "识别为空",
+  asr_not_run: "识别未运行",
+  asr_stale: "识别待更新",
+  asr_diff: "文字有差异",
 };
 const esc = (value) =>
   String(value ?? "").replace(
@@ -143,7 +148,7 @@ function subtitleMode() {
   $("subtitle").required = external;
   $("alignment").hidden = manual;
   $("refHint").textContent = manual
-    ? "未启用语音识别，将建立一条待标注的全轨记录。"
+    ? "创建工程后，点击「分段与识别」可生成带时间的初稿，也可直接手工标注。"
     : $("ref").value === "ref"
       ? "参考字幕只提供时间和提示，请手工录入原语台词。"
       : "请确认字幕与音频语言一致。正偏移会让字幕向后移动。";
@@ -168,6 +173,7 @@ function clearTrack() {
 function showImport() {
   stop();
   $("importForm").reset();
+  setupCleaning();
   resetTracks();
   $("probeHint").textContent = "素材只在本机处理，原文件保持不变。";
   $("importDialog").showModal();
@@ -257,6 +263,16 @@ $("importForm").onsubmit = (e) => {
     try {
       if (mode === "file") fields.subtitle = (await api("upload", {}, $("subtitle").files[0])).token;
       else if (mode !== "none") fields.subtitle_index = +mode;
+      if ($("separation").checked || $("dereverb").checked) {
+        clearTrack();
+        await startProcessing({
+          ...fields,
+          kind: "clean",
+          separation: $("separation").checked,
+          dereverb: $("dereverb").checked,
+        });
+        return;
+      }
       const p = await api("create", fields);
       token = null;
       $("importDialog").close();
@@ -266,7 +282,7 @@ $("importForm").onsubmit = (e) => {
       throw error;
     } finally {
       $("create").disabled = false;
-      $("create").textContent = "创建工程";
+      cleanButton();
     }
   });
 };
@@ -353,7 +369,9 @@ function render() {
       (s.original_ms ? " · " + s.original_ms.join(" – ") + " ms" : "") +
       "　" +
       s.subtitle
-    : "手工标注";
+    : s.source === "silence_split"
+      ? "静音分段"
+      : "手工标注";
   $("undo").disabled = !project.can_undo;
   $("prev").disabled = i === 0;
   $("next").disabled = $("merge").disabled = i === project.segments.length - 1;
@@ -361,6 +379,7 @@ function render() {
     s.flags.map((f) => `<div>${esc(f.reason)}</div>`).join("") ||
     '<span class="muted">规则未发现异常，请试听后决定。</span>';
   for (const k in states) $(k).classList.toggle("active", s.review === k);
+  renderProcessing(s);
   pending(false);
   filters();
   listRows(true);
@@ -372,16 +391,7 @@ async function enter(p) {
   $("library").hidden = true;
   $("editor").hidden = $("publish").hidden = false;
   $("title").textContent = p.name;
-  const src = p.source,
-    sub = src.subtitle;
-  $("info").textContent =
-    `${clock(p.master.frames)} · 32 kHz 单声道 · ${p.master.frames} 帧 · 音轨 #${src.audio.index} · ` +
-    (sub
-      ? (sub.kind === "embedded" ? "内封 #" + sub.index : sub.name) + " · 偏移 " + src.offset_ms + " ms"
-      : "手工标注");
   $("info").title = p.directory;
-  $("warnings").hidden = !p.warnings.length;
-  $("warnings").textContent = p.warnings.join("　");
   for (const id of ["flag", "state", "role", "search"]) $(id).value = "";
   cursor = Math.floor((row().start + row().end) / 2);
   peaks = [];
@@ -662,7 +672,19 @@ document.addEventListener("keydown", (e) => {
 
 click("history", async () => {
   await flush();
-  const actions = { edit: "修改", review: "审核", undo: "撤销", split: "拆分", merge: "合并", add: "新增" };
+  const actions = {
+    edit: "修改",
+    review: "审核",
+    undo: "撤销",
+    split: "拆分",
+    merge: "合并",
+    add: "新增",
+    align: "字幕对齐",
+    restore: "还原切点",
+    draft: "生成初稿",
+    retry: "单句识别",
+    adopt: "采用识别文",
+  };
   const versions = await call("history");
   const describe = (rows) =>
     rows

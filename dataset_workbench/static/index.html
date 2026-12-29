@@ -7,6 +7,7 @@
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/style.css" />
     <script src="/app.js" defer></script>
+    <script src="/processing.js" defer></script>
   </head>
   <body>
     <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
@@ -62,6 +63,8 @@
           <div class="muted" id="info"></div>
         </div>
         <div class="spacer"></div>
+        <button id="align" class="save" hidden>字幕对齐</button>
+        <button id="draft" class="save" hidden>分段与识别</button>
         <button id="history">修订记录</button
         ><button id="undo">
           <svg><use href="#undo-icon" /></svg>撤销
@@ -117,7 +120,7 @@
               <tbody id="rows"></tbody>
             </table>
           </div>
-          <div class="legend">规则质检已运行 · 语音识别、声纹和串音检测均未运行</div>
+          <div id="checks" class="legend"></div>
         </section>
         <section class="panel inspector">
           <div class="flex section-title">
@@ -136,6 +139,12 @@
               ><label>音频语种<select id="language"></select></label>
             </div>
             <div id="original" class="muted"></div>
+            <div id="candidate" class="muted" hidden></div>
+            <div class="flex candidate-actions">
+              <button type="button" id="retry">识别本句</button>
+              <button type="button" id="adopt" hidden>采用识别文</button>
+              <button type="button" id="restore" hidden>还原字幕切点</button>
+            </div>
             <label>训练文本<textarea rows="2" id="text" placeholder="按原语录入台词"></textarea></label>
             <div class="flex tools">
               <button type="button" id="split" title="按波形光标与文字光标拆分">
@@ -169,6 +178,14 @@
           ><button type="button" id="audition" disabled>试听前 10 秒</button>
         </div>
         <audio id="player" controls hidden></audio>
+        <fieldset id="cleanOptions">
+          <legend>人声净化 · 可选</legend>
+          <div class="pair">
+            <label class="toggle"><input type="checkbox" id="separation" disabled />分离人声 · MDX</label>
+            <label class="toggle"><input type="checkbox" id="dereverb" disabled />去混响 · WPE</label>
+          </div>
+          <div id="cleanHint" class="muted">不勾选即保留原声。</div>
+        </fieldset>
         <label>字幕来源<select id="subtitleIndex"></select></label>
         <label id="subInput" hidden
           >外挂字幕 · UTF-8 或 UTF-16<input id="subtitle" type="file" accept=".srt,.ass,.ssa,.vtt"
@@ -189,6 +206,73 @@
         <p id="refHint" class="muted"></p>
         <button class="primary wide" id="create" disabled>创建工程</button>
       </form>
+    </dialog>
+    <dialog id="optionsDialog">
+      <form id="optionsForm">
+        <div class="flex">
+          <h2 id="optionsTitle"></h2>
+          <div class="spacer"></div>
+          <button type="button" class="close" aria-label="关闭配置">×</button>
+        </div>
+        <fieldset id="alignSettings">
+          <div class="pair">
+            <label>额外偏移 · 毫秒<input type="number" step="1" id="shift" required value="0" /></label>
+            <label
+              >吸附窗口 · 毫秒<input type="number" step="1" min="0" max="5000" id="windowMs" required value="250"
+            /></label>
+          </div>
+          <p class="muted">
+            每次以导入时的切点为准，正值延后。窗口填 0 时只做偏移。跳过手动调整和拆合的句子，保留原文与翻译。
+          </p>
+        </fieldset>
+        <fieldset id="draftSettings">
+          <div class="pair">
+            <label
+              >最短静音 · 毫秒<input
+                type="number"
+                step="1"
+                id="silenceMs"
+                value="350"
+                min="1"
+                max="10000"
+                required
+            /></label>
+            <label
+              >分段上限 · 秒<input type="number" step="1" id="maxSeconds" value="15" min="1" max="60" required
+            /></label>
+          </div>
+          <label class="toggle"><input type="checkbox" id="recognize" />同时识别普通话 · Paraformer</label>
+          <p class="muted" id="asrHint"></p>
+        </fieldset>
+        <label
+          >活动电平阈值 · dBFS<input type="number" min="-100" max="0" value="-42" step="1" id="threshold" required
+        /></label>
+        <p class="muted">按短时能量寻找语音候选。环境噪声、音乐也可能超过阈值，请逐句复核。</p>
+        <button class="primary wide" id="generate">生成预览</button>
+      </form>
+    </dialog>
+    <dialog id="processing">
+      <div class="flex">
+        <h2 id="processTitle">处理预览</h2>
+        <div class="spacer"></div>
+        <span id="elapsed" class="muted"></span>
+      </div>
+      <progress id="progress" max="1"></progress>
+      <div id="processMessage" role="status"></div>
+      <div id="previewRows"></div>
+      <div id="compare" hidden>
+        <label>试听起点 · 秒<input id="listenFrom" type="number" min="0" value="0" step="0.1" /></label>
+        <div class="pair">
+          <button id="playRaw">A · 试听原声</button><button id="playClean">B · 试听净化</button>
+        </div>
+        <audio id="comparison" controls></audio>
+        <p class="muted">每次试听同一位置的 10 秒。确认音轨和人声正确后，再将净化版作为工作母带。</p>
+      </div>
+      <div class="flex process-footer">
+        <button id="cancelProcess">取消处理</button>
+        <div class="spacer"></div>
+        <button id="applyProcess" class="primary" hidden>确认应用</button>
+      </div>
     </dialog>
     <dialog id="details">
       <div class="flex">

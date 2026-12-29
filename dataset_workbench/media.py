@@ -155,7 +155,7 @@ def _select(tracks: list[dict], index: int | None) -> dict:
     raise ValueError(f"找不到所选轨道 #{index}，请重新读取素材。")
 
 
-def _decode(source: Path, audio: dict, native: bool, target: BinaryIO, limit: int | None = None) -> int:
+def _decode(source: Path, audio: dict, native: bool, target: BinaryIO, limit: int | None = None, *, cancel=None) -> int:
     """Stream to disk without buffering a long recording. No gain, pad or fade."""
     with wave.open(target, "wb") as out:
         out.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
@@ -163,6 +163,8 @@ def _decode(source: Path, audio: dict, native: bool, target: BinaryIO, limit: in
             with wave.open(str(source), "rb") as inp:
                 frames = min(inp.getnframes(), limit * RATE) if limit else inp.getnframes()
                 while out.tell() < frames:
+                    if cancel is not None and cancel.is_set():
+                        raise InterruptedError("已取消读取原始音轨")
                     chunk = inp.readframes(min(frames - out.tell(), 65536))
                     if not chunk or len(chunk) % 2:
                         raise ValueError("WAV 数据不足，文件可能已截断。")
@@ -204,6 +206,9 @@ def _decode(source: Path, audio: dict, native: bool, target: BinaryIO, limit: in
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ) as proc:
                 while chunk := proc.stdout.read(131072):
+                    if cancel is not None and cancel.is_set():
+                        proc.terminate()
+                        raise InterruptedError("已取消读取原始音轨")
                     out.writeframesraw(chunk)
                 if proc.wait():
                     raise ValueError("音轨解码失败，请确认文件完整并重新选择音轨。")
@@ -318,6 +323,7 @@ def prepare(
     subtitle: Path | None = None,
     subtitle_index: int | None = None,
     offset_ms: int = 0,
+    cancel=None,
 ) -> dict:
     """Create a new master; leave the original and all existing outputs untouched."""
     source = _local(source)
@@ -383,7 +389,7 @@ def prepare(
     target = dest.open("xb")
     try:
         with target:
-            frames = _decode(source, audio, info.get("pcm", False), target)
+            frames = _decode(source, audio, info.get("pcm", False), target, cancel=cancel)
     except (wave.Error, EOFError) as exc:
         dest.unlink(missing_ok=True)
         raise ValueError("WAV 数据无效。") from exc

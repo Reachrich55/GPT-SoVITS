@@ -1,0 +1,5 @@
+# Optional local CPU inference. Base requirements stay independent.
+-r requirements.txt
+scipy==1.15.3
+onnxruntime==1.23.2
+sherpa-onnx==1.13.8

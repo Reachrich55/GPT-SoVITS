@@ -16,7 +16,8 @@ from urllib.parse import unquote
 
 import numpy as np
 
-from . import export, media
+from . import asr, cleaning, export, media
+from .processing import Preview
 from .project import Project, identifier, json_bytes
 
 STATIC = Path(__file__).parent / "static"
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1] / ".workbench-data"
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/processing.js": ("processing.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
@@ -59,6 +61,7 @@ class Workspace:
         self.uploads = {}
         self.current = None
         self.confirmation = None
+        self.job = None
         self.lock = threading.Lock()
 
     def upload(self, name, stream, length):
@@ -111,14 +114,53 @@ class Workspace:
                 )
         return sorted(items, key=lambda item: item["updated"], reverse=True)
 
+    def discard(self, token):
+        path = self.uploads.pop(token, None)
+        if path:
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
+
+    def _process(self, action, arg):
+        if action == "process":
+            if self.job:
+                if self.job.thread.is_alive():
+                    raise ValueError("上一次处理尚未结束，请稍后重试")
+                self.job.cleanup()
+            job = Preview(self, arg)
+            self.job = job
+            job.thread.start()
+            return {"job": job.id}
+        job = self.job
+        if not job or job.id != arg["job"]:
+            raise ValueError("预览已过期，请重新运行")
+        if action == "process_cancel" or job.cancel.is_set():
+            return job.stop()
+        if action == "process_status":
+            return job.status()
+        if action == "process_audio":
+            return job.listen(arg["which"], arg["start"])
+        if action == "process_apply":
+            response = job.apply(self)
+            self.job = None
+            self.confirmation = None
+            return response
+        raise ValueError("无效的处理请求")
+
+    def close(self):
+        if self.job:
+            self.job.cancel.set()
+            self.job.thread.join()
+            self.job.cleanup()
+
     def dispatch(self, action, arg):
+        if action == "capabilities":
+            return {**cleaning.availability(), "asr": asr.availability()}
+        if action in ("process", "process_status", "process_audio", "process_cancel", "process_apply"):
+            return self._process(action, arg)
         if action == "list":
             return self._list()
         if action == "discard":
-            path = self.uploads.pop(arg["token"], None)
-            if path:
-                path.unlink(missing_ok=True)
-                path.parent.rmdir()
+            self.discard(arg["token"])
             return {}
         if action in ("probe", "track", "create"):
             source = self.uploads[arg["token"]]
@@ -142,7 +184,7 @@ class Workspace:
             )
             for path in (source, sub):
                 if path:
-                    self.dispatch("discard", {"token": path.parent.name})
+                    self.discard(path.parent.name)
             return self.current.view()
         if action == "demo":
             self.current = _demo(self.projects, self.temp)
@@ -269,3 +311,5 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.workspace.close()
