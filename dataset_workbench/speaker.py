@@ -17,6 +17,19 @@ FILENAME = MODEL + ".onnx"
 SIZE = 71_441_527
 SHA256 = "eda0bf86422a9725a3523d5a1d3d75dedf340664e0ba65cfc1c7b2a78b6cf0b5"
 DEFAULT_THRESHOLD = 0.55
+# Optional preset from the Mandarin calibration split in speaker_benchmark.py.
+# Keep the original threshold for existing projects and uncalibrated domains.
+MANDARIN_THRESHOLD = 0.62
+REVIEW_MARGIN = 0.05
+
+_WARNINGS = {
+    "reference_short": "有参考音短于 2 秒，建议换用较长的独白",
+    "reference_clipping": "有参考音至少 1% 的样本达到满幅，可能削波",
+    "reference_conflict": "有参考音之间的相似度低于本次阈值，请核对是否同一角色",
+    "short_clip": "片段短于 1 秒，声纹证据较少",
+    "disagreement": "部分单条参考音的判定与合并判定不一致",
+    "borderline": "分数距阈值不超过 0.05，建议试听",
+}
 
 
 class _VoiceError(ValueError):
@@ -116,7 +129,36 @@ def _enroll(engine, references, checkpoint, progress):
         progress(0.05 + 0.25 * (i + 1) / len(references), f"声纹注册 {i + 1} / {len(references)}")
     # Normalize each reference independently so duration and vector magnitude
     # cannot disproportionately weight one recording. Nothing is cached.
-    return _unit(np.mean(embeddings, axis=0))
+    return _unit(np.mean(embeddings, axis=0)), np.stack(embeddings)
+
+
+def _reference_warnings(references, embeddings, threshold):
+    codes = []
+    if any(len(clip) < 2 * RATE for clip in references):
+        codes.append("reference_short")
+    if any(np.count_nonzero((clip == -32768) | (clip == 32767)) * 100 >= len(clip) for clip in references):
+        codes.append("reference_clipping")
+    similarities = embeddings @ embeddings.T
+    pairs = similarities[np.triu_indices(len(references), 1)]
+    if np.any(np.clip(pairs, -1, 1) < threshold):
+        codes.append("reference_conflict")
+    return codes
+
+
+def _review(row, reference_codes, embeddings, query):
+    """Keep only plain-language checks. Never return per-reference scores or vectors."""
+    codes = reference_codes.copy()
+    if row["end"] - row["start"] < RATE:
+        codes.append("short_clip")
+    votes = np.clip(embeddings @ query, -1, 1) >= row["threshold"]
+    if np.any(votes != row["match"]):
+        codes.append("disagreement")
+    if abs(row["score"] - row["threshold"]) <= REVIEW_MARGIN + 1e-12:
+        codes.append("borderline")
+    if codes:
+        notes = [_WARNINGS[code] for code in codes]
+        row.update(warning_codes=codes, warnings=notes, review_hint=True)
+        row["reason"] += "。" + "。".join(notes) + "。"
 
 
 def verify(
@@ -127,8 +169,9 @@ def verify(
     threshold: float = DEFAULT_THRESHOLD,
     cancel: threading.Event,
     progress: Callable[[float, str], None],
+    details: bool = False,
 ) -> list[dict]:
-    """Score each clip against a temporary enrollment. Scores are cosine similarities."""
+    """Return cosine scores. Optional review hints never override a threshold decision."""
     if not _pcm(samples):
         raise ValueError("声纹比对需要 32 kHz 单声道 PCM16 母带")
     if type(threshold) not in (int, float) or not -1 <= threshold <= 1:
@@ -156,6 +199,9 @@ def verify(
         }
         for a, b in intervals
     ]
+    if details:
+        for row in rows:
+            row.update(review_hint=False, warnings=[], warning_codes=[])
 
     def unavailable(message, status="not_run"):
         checkpoint()
@@ -167,6 +213,8 @@ def verify(
 
     if references is None or len(references) < 2:
         return unavailable("请提供至少两条同一角色的不同参考录音")
+    if len(references) > 16:
+        return unavailable("一次最多注册 16 条参考录音")
     info = capability()
     if not info["available"]:
         return unavailable(info["reason"])
@@ -174,7 +222,8 @@ def verify(
     checkpoint()
     try:
         engine = _load()
-        target = _enroll(engine, references, checkpoint, progress)
+        target, embeddings = _enroll(engine, references, checkpoint, progress)
+        reference_codes = _reference_warnings(references, embeddings, threshold) if details else []
     except InterruptedError:
         raise
     except (ImportError, FileNotFoundError):
@@ -199,10 +248,12 @@ def verify(
                 match = score >= threshold
                 reason = "达到参考阈值" if match else "低于参考阈值，请人工试听复核"
                 row.update(status="ok", score=score, match=match, reason=reason)
+                if details:
+                    _review(row, reference_codes, embeddings, embedding)
             except InterruptedError:
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate individual inference failures
-                row.update(status="failed", reason=f"本句声纹提取失败（{type(exc).__name__}）")
+                row.update(status="failed", score=None, match=None, reason=f"本句声纹提取失败（{type(exc).__name__}）")
         row["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
         checkpoint()
         progress(0.3 + 0.7 * (i / len(rows)), f"声纹比对 {i} / {len(rows)}")

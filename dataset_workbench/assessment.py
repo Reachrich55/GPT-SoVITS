@@ -41,6 +41,7 @@ def assess(project, args, cancel, progress, paths, temp):
             intervals,
             references=clips,
             threshold=params["threshold"],
+            details=True,
             cancel=cancel,
             progress=lambda f, m: progress(0.1 + f * 0.9, m),
         )

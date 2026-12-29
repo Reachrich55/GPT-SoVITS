@@ -30,6 +30,9 @@ click("analyze", async () => {
   stop();
   capabilities = await api("capabilities");
   $("analysisForm").reset();
+  $("mandarinVoice").textContent = "普通话合成校准 " + capabilities.speaker.mandarin_threshold.toFixed(2);
+  $("defaultVoice").onclick = () => ($("similarity").value = capabilities.speaker.default_threshold);
+  $("mandarinVoice").onclick = () => ($("similarity").value = capabilities.speaker.mandarin_threshold);
   $("analysisCount").textContent = "全工程 · " + project.segments.length + " 句";
   chooseAnalysis("transcribe");
   $("analysisDialog").showModal();
@@ -83,10 +86,17 @@ function analysisChecks(checks) {
 function voiceClass(info) {
   return info?.status !== "ok" ? "unknown" : info.match ? "match" : "low";
 }
+function matchesVoice(info, filter) {
+  if (!filter) return true;
+  if (filter === "hint") return info?.status === "ok" && info.review_hint === true;
+  // Older analyses lack the reference consistency checks.
+  if (filter === "steady") return voiceClass(info) === "match" && info.review_hint === false;
+  return voiceClass(info) === filter;
+}
 function metric(kind, info) {
   if (info?.status !== "ok") return info?.status === "failed" ? "失败" : "未运行";
   if (kind === "speaker")
-    return `${info.match ? "达到阈值" : "低于阈值"} · ${info.score.toFixed(3)} / ${info.threshold.toFixed(2)}`;
+    return `${info.match ? "达到阈值" : "低于阈值"} · ${info.score.toFixed(3)} / ${info.threshold.toFixed(2)}${info.review_hint ? " · 需复听" : ""}`;
   if (kind === "overlap")
     return `${(info.duration_samples / rate).toFixed(3)} 秒 · ${(info.ratio * 100).toFixed(2)}%${info.turn_hint ? " · 可能换人" : ""}`;
   return info.anchors.length + " 个原文锚点";
@@ -124,9 +134,14 @@ function analysisResult(kind, result) {
       : "仅供复核，不改变角色或审核决定。";
   $("processMessage").textContent =
     `已完成 ${done.length} / ${result.rows.length} 句。${done.length ? note : "未更新工程，请核对下方原因。"}`;
+  if (kind === "speaker" && done.length) {
+    const stable = done.filter((s) => matchesVoice(s, "steady")).length;
+    const hints = done.filter((s) => matchesVoice(s, "hint")).length;
+    $("processMessage").textContent += ` 达标且无声纹提示 ${stable} 句，需复听 ${hints} 句。`;
+  }
   $("previewRows").innerHTML = result.rows
     .map((s, i) => {
-      const warn = s.status !== "ok" || s.match === false || s.duration_samples > 0;
+      const warn = s.status !== "ok" || s.match === false || s.review_hint || s.duration_samples > 0;
       const before = s.changed ? clock(s.before[0]) + " – " + clock(s.before[1]) + " → " : "";
       return `<article><div class="flex"><b>${two(i + 1)} · ${before}${clock(s.start)} – ${clock(s.end)}</b>
     <span class="badge ${warn ? "pending" : "keep"}">${esc(metric(kind, s))}</span></div>

@@ -917,3 +917,154 @@ dialog #toast {
 #reviewStats :is(td, th):first-child {
   text-align: left;
 }
+/* One sentence and one independent decision at a time. */
+#reviewDesk {
+  width: min(94%, 636px);
+  padding: 22px 26px;
+}
+#reviewDesk > .flex:first-child {
+  margin-bottom: 6px;
+}
+#deskClose {
+  font-size: 22px;
+  border: 0;
+  padding: 0 6px;
+}
+#deskProgress {
+  width: 100%;
+  height: 7px;
+  display: block;
+  accent-color: var(--blue);
+  margin: 4px 0 16px;
+}
+.desk-clip {
+  color: #effaff;
+  background: var(--night);
+  padding: 17px 20px;
+  border-radius: 12px;
+}
+#deskMeta {
+  color: #b8d7e8;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#deskScore {
+  white-space: nowrap;
+  color: var(--ink);
+}
+#deskScore.urgent {
+  color: #972e11;
+}
+#deskText {
+  font-size: 21px;
+  font-weight: 600;
+  margin-top: 16px;
+  line-height: 1.5;
+}
+#deskSource,
+#deskText,
+#deskIssues {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#deskSource {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #bfdae9;
+}
+#deskAudio {
+  display: block;
+  height: 42px;
+  width: 100%;
+  margin-top: 18px;
+  color-scheme: dark;
+}
+#deskIssues {
+  font-size: 13px;
+  padding: 10px 14px;
+  background: #f1f6fa;
+  border-radius: 8px;
+  color: #405b72;
+  margin: 12px 0 18px;
+}
+#deskIssues.flagged {
+  color: #874110;
+  background: #fff5e6;
+}
+.desk-choices,
+.threshold-presets {
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.desk-choices b {
+  margin-right: auto;
+}
+.desk-choices button[aria-pressed="true"] {
+  border-color: #46998f;
+  color: var(--blue);
+  background: #e5f6f2;
+}
+.desk-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 20px;
+}
+.desk-actions button {
+  padding: 12px 4px;
+  justify-content: center;
+  font-size: 14px;
+}
+#deskExclude {
+  color: #a13926;
+}
+.desk-footer {
+  flex-wrap: wrap;
+  margin-top: 15px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+kbd {
+  font:
+    12px Consolas,
+    monospace;
+  border-radius: 4px;
+  padding: 1px 4px;
+  border: 1px solid currentColor;
+  opacity: 0.8;
+}
+#reviewDesk:has(#hideAdvice:checked) :is(#deskIssues, #deskScore, #deskSource) {
+  display: none;
+}
+@media (max-width: 560px) {
+  .desk-footer .muted {
+    display: none;
+  }
+  #reviewDesk {
+    padding: 15px;
+  }
+  .desk-choices b {
+    flex-basis: 100%;
+  }
+  .desk-choices button {
+    flex: 1;
+    padding: 8px 3px;
+  }
+  .queue .section-title {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .queue .section-title button {
+    padding: 6px;
+  }
+  .desk-clip {
+    padding: 12px;
+  }
+  #deskText {
+    font-size: 18px;
+  }
+  #reviewDesk kbd {
+    display: none;
+  }
+}

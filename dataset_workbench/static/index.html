@@ -10,6 +10,7 @@
     <script src="/processing.js" defer></script>
     <script src="/assessment.js" defer></script>
     <script src="/review.js" defer></script>
+    <script src="/queue.js" defer></script>
   </head>
   <body>
     <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
@@ -98,6 +99,7 @@
             <h2>句子列表</h2>
             <span id="totals"></span>
             <div class="spacer"></div>
+            <button id="startQueue" class="save" title="按当前筛选和顺序，逐条播放待复核句">连续复核</button>
             <button id="add">＋ 添加句子</button>
           </div>
           <div class="filters flex">
@@ -118,7 +120,9 @@
             ><select id="voiceFilter" aria-label="声纹筛选" hidden>
               <option value="">全部声纹</option>
               <option value="match">达到阈值</option>
+              <option value="steady">达标且无声纹提示</option>
               <option value="low">低于阈值</option>
+              <option value="hint">声纹需复听</option>
               <option value="unknown">未判定</option></select
             ><select id="flag" aria-label="筛选异常"></select
             ><input id="search" type="search" aria-label="搜索台词" placeholder="搜索台词" />
@@ -208,6 +212,45 @@
         </section>
       </div>
     </main>
+    <dialog id="reviewDesk" aria-labelledby="deskTitle">
+      <div class="flex">
+        <h2 id="deskTitle">连续复核</h2>
+        <span class="muted" id="deskCount" role="status"></span>
+        <div class="spacer"></div>
+        <button id="deskBack" title="撤回上一次提交或跳过，返回上一句">撤回上句</button>
+        <button id="deskClose" aria-label="退出连续复核" title="退出并编辑本句 · Esc">×</button>
+      </div>
+      <progress id="deskProgress" aria-label="复核进度"></progress>
+      <section class="desk-clip">
+        <div class="flex">
+          <span id="deskMeta"></span>
+          <div class="spacer"></div>
+          <span id="deskScore" class="score"></span>
+        </div>
+        <div id="deskText"></div>
+        <div id="deskSource"></div>
+        <audio id="deskAudio" controls preload="auto"></audio>
+      </section>
+      <div id="deskIssues"></div>
+      <div class="desk-choices flex" role="group" aria-label="独立质检反馈">
+        <b>质检反馈</b>
+        <button id="deskClear" aria-pressed="false"><kbd>Q</kbd> 无问题</button>
+        <button id="deskIssue" aria-pressed="false"><kbd>W</kbd> 有问题</button>
+        <button id="deskReset" aria-pressed="false">未反馈</button>
+      </div>
+      <p class="muted">反馈可选，随保留或排除一起保存。跳过和返回编辑不提交本句。</p>
+      <div class="desk-actions">
+        <button id="deskKeep" class="primary"><kbd>K</kbd> 保留</button>
+        <button id="deskExclude"><kbd>X</kbd> 排除</button>
+        <button id="deskSkip"><kbd>J</kbd> 跳过</button>
+      </div>
+      <div class="flex desk-footer">
+        <label class="toggle"><input id="hideAdvice" type="checkbox" />隐藏质检提示</label>
+        <span class="muted">空格 暂停或重播 · Esc 退出</span>
+        <div class="spacer"></div>
+        <button id="deskEdit">返回编辑</button>
+      </div>
+    </dialog>
     <dialog id="importDialog">
       <form id="importForm">
         <div class="flex">
@@ -355,9 +398,13 @@
           <label
             >余弦相似度阈值<input id="similarity" type="number" min="-1" max="1" step="0.01" required value="0.55"
           /></label>
+          <div class="flex threshold-presets">
+            <button type="button" id="defaultVoice">通用初值 0.55</button>
+            <button type="button" id="mandarinVoice">普通话合成校准</button>
+          </div>
           <p class="muted">
-            只用有权使用的干净独白，建议每条 2 至 15
-            秒。本次注册仅在本机有效，临时副本用后清理，工程只存分数和判定。请用已知样例校准阈值。
+            普通话预设仅在三种合成音色上校准。短句加噪、变速可能造成误排除，请先用已知样例校准。只用有权使用的干净独白，建议每条
+            2 至 15 秒。临时副本用后清理，不保存声纹向量。
           </p>
         </fieldset>
         <fieldset id="overlapOptions" hidden disabled>

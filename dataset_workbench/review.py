@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-VERSION = 1
+VERSION = 2
 ALERT = 50
 OCR_MIN = 0.85
 
@@ -15,6 +15,7 @@ WEIGHTS = {
     "low_level": ("signal", 70),
     "clipping": ("signal", 70),
     "broadband": ("signal", 60),
+    "weak_noise": ("signal", 50),
     "short": ("timing", 35),
     "long": ("timing", 35),
     "edge_silence": ("timing", 15),
@@ -25,6 +26,7 @@ WEIGHTS = {
     "ocr_low": ("text", 50),
     "turn": ("voice", 30),
     "speaker_low": ("voice", 60),
+    "speaker_hint": ("voice", 50),
     "simultaneous": ("voice", 75),
 }
 
@@ -38,6 +40,10 @@ def score(row):
         if kind not in WEIGHTS:
             continue
         group, points = WEIGHTS[kind]
+        if kind == "speaker_hint" and not set(flag["value"]).intersection(
+            {"short_clip", "disagreement", "borderline", "reference_conflict"}
+        ):
+            continue
         if kind == "clipping" and flag["value"] < 4:
             points = 25
         if points > groups.get(group, {}).get("points", 0):
@@ -86,11 +92,13 @@ def summary(data):
     matrix = Counter()
     causes = Counter()
     decisions = Counter(s["review"] for s in rows)
+    versions = Counter()
     for row in rows:
         feedback = row.get("feedback")
         if not feedback:
             continue
         issue = feedback["label"] == "issue"
+        versions[str(feedback["version"])] += 1
         alert = feedback["alert"]
         matrix["tp" if issue and alert else "fp" if alert else "fn" if issue else "tn"] += 1
         if alert and not issue:
@@ -110,6 +118,7 @@ def summary(data):
         "decisions": {state: decisions[state] for state in ("keep", "exclude", "pending")},
         "priority": sum(bool(s.get("risk", {}).get("alert")) for s in rows),
         "labels": sum(matrix.values()),
+        "labels_by_version": dict(versions),
         "matrix": {k: matrix[k] for k in ("tp", "fp", "tn", "fn")},
         "false_positive_rate": _ratio(matrix["fp"], matrix["fp"] + matrix["tn"]),
         "miss_rate": _ratio(matrix["fn"], matrix["fn"] + matrix["tp"]),

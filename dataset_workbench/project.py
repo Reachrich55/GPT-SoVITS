@@ -226,6 +226,10 @@ def _change(data, request):
             if request["review"] not in ("pending", "keep", "exclude"):
                 raise ValueError("无效的审核状态")
             row["review"] = request["review"]
+            # Continuous review can explicitly submit a separate label in the
+            # same revision. An absent label leaves any previous vote unchanged.
+            if "label" in request:
+                review.annotate(row, request["label"])
         elif action == "feedback":
             review.annotate(row, request["label"])
         elif action == "music_review":

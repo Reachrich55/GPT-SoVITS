@@ -29,6 +29,8 @@ const labels = {
   residual_music: "残余音乐",
   ocr_low: "字幕低置信",
   broadband: "强宽带噪声",
+  weak_noise: "持续底噪",
+  speaker_hint: "声纹需复听",
 };
 const esc = (value) =>
   String(value ?? "").replace(
@@ -354,7 +356,7 @@ function visible() {
       matchesRisk(s) &&
       (!state || s.review === state) &&
       (!role || s.speaker === role) &&
-      (!voice || voice === voiceClass(s.speaker_info)) &&
+      matchesVoice(s.speaker_info, voice) &&
       (!flag ||
         flag === "music_" + (s.music_info?.status || "not_run") ||
         s.flags.some((f) => flag === "any" || f.type === flag)) &&
@@ -470,7 +472,8 @@ async function mutate(action, args = {}) {
   project = result.project;
   selected = result.selected;
   if (cursor < row().start || cursor > row().end) cursor = Math.floor((row().start + row().end) / 2);
-  render();
+  // The modal has its own view. Refresh the full table once on exit.
+  if (!$("reviewDesk").open) render();
 }
 async function flush() {
   if (!dirty) return;

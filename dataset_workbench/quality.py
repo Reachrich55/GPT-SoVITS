@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from . import review
-from .broadband import strong_broadband
+from .broadband import strong_broadband, weak_noise
 from .export import RATE, field_errors
 
 DEFAULT_THRESHOLDS = {
@@ -59,9 +59,15 @@ def _check_audio(segment, samples, limits, broadband_cache):
     if clipped >= count:
         _flag(segment, "clipping", f"疑似削波，{clipped} 个采样点达到 PCM16 满幅，阈值 {count} 点", clipped, count)
     if (start, end) not in broadband_cache:
-        broadband_cache[start, end] = strong_broadband(samples[start:end])
-    if broadband_cache[start, end]:
+        audio = samples[start:end]
+        strong = strong_broadband(audio)
+        broadband_cache[start, end] = (strong, None if strong else weak_noise(audio))
+    strong, hint = broadband_cache[start, end]
+    if strong:
         _flag(segment, "broadband", "疑似强宽带噪声，至少一半有效抽样窗呈宽频平坦谱，请试听核对", True, "≥50%")
+    elif hint:
+        segment["metrics"]["noise_floor_dbfs"] = hint["floor_dbfs"]
+        _flag(segment, "weak_noise", hint["reason"], hint["value"], hint["threshold"])
     limit = limits["edge_silence_ms"]
     for label, a, b in (("句首", start, first), ("句尾", last, end)):
         ms = (b - a) / _SAMPLES_PER_MS
@@ -146,6 +152,14 @@ def analyze(project: dict, samples: np.ndarray, *, broadband_cache=None) -> None
                 f"声纹相似度 {voice['score']:.3f} 低于 {voice['threshold']:g}，请试听核对角色",
                 voice["score"],
                 voice["threshold"],
+            )
+        if voice.get("status") == "ok" and voice.get("review_hint"):
+            _flag(
+                segment,
+                "speaker_hint",
+                "声纹需复听，" + "。".join(voice["warnings"]),
+                voice["warning_codes"],
+                "参考音一致且判定明确",
             )
         if segment.get("music_info", {}).get("status") == "present":
             _flag(segment, "residual_music", "人工听审标记了残余音乐", "present", "absent")

@@ -39,6 +39,7 @@ ASSETS = {
     "/processing.js": ("processing.js", "text/javascript"),
     "/assessment.js": ("assessment.js", "text/javascript"),
     "/review.js": ("review.js", "text/javascript"),
+    "/queue.js": ("queue.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
@@ -203,7 +204,11 @@ class Workspace:
                 "asr": asr.availability(),
                 "multilingual": multilingual.capability(),
                 "forced": forced.capability(),
-                "speaker": speaker.capability(),
+                "speaker": {
+                    **speaker.capability(),
+                    "default_threshold": speaker.DEFAULT_THRESHOLD,
+                    "mandarin_threshold": speaker.MANDARIN_THRESHOLD,
+                },
                 "overlap": overlap.capability(),
                 "ocr": subtitle_import.capability(),
                 "denoise": denoise.capability(),

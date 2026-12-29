@@ -14,8 +14,8 @@ function tickReview() {
     !$("editor").hidden &&
     document.hasFocus() &&
     !document.hidden &&
-    !document.querySelector("dialog[open]") &&
-    now - lastEvent < 30000
+    !document.querySelector("dialog[open]:not(#reviewDesk)") &&
+    (now - lastEvent < 30000 || (playback && !playback.paused) || !$("deskAudio").paused)
   )
     activeMs += Math.min(now - lastTick, 1000);
   lastTick = now;
@@ -84,12 +84,15 @@ $("sortRisk").onclick = () => {
   $("rows").closest(".table-wrap").scrollTop = 0;
 };
 
-function renderReview(s) {
-  if (clockRow !== s.id) {
-    clockRow = s.id;
+function trackReview(id) {
+  if (clockRow !== id) {
+    clockRow = id;
     activeMs = 0;
     lastEvent = lastTick = performance.now();
   }
+}
+function renderReview(s) {
+  trackReview(s.id);
   const risk = s.risk;
   if (s.ocr_confidence != null) $("original").textContent += " · OCR " + (100 * s.ocr_confidence).toFixed(1) + "%";
   $("riskTitle").textContent = `综合风险 ${risk.score} / 100 · ${risk.alert ? "优先复核" : "常规复核"}`;
@@ -142,6 +145,7 @@ click("statistics", async () => {
       ${card("漏报率", percent(r.miss_rate), m.fn + " / " + (m.tp + m.fn) + " 条有问题")}
     </div>
     <h3>独立反馈 · ${r.labels} / ${r.count} 句</h3>
+    ${Object.keys(r.labels_by_version).some((v) => Number(v) !== r.version) ? '<p class="muted">包含旧版评分下的反馈，仍按记录时的阈值和分数计算。</p>' : ""}
     <table><thead><tr><th>反馈时分组</th><th>确有问题</th><th>无问题</th></tr></thead>
     <tbody><tr><td>优先复核</td><td>${m.tp}</td><td>${m.fp}</td></tr>
     <tr><td>常规复核</td><td>${m.fn}</td><td>${m.tn}</td></tr></tbody></table>
