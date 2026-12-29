@@ -29,6 +29,8 @@ _WARNINGS = {
     "short_clip": "片段短于 1 秒，声纹证据较少",
     "disagreement": "部分单条参考音的判定与合并判定不一致",
     "borderline": "分数距阈值不超过 0.05，建议试听",
+    "robust_adjusted": "原声低于阈值，变速复算达标，请对照原声复听",
+    "robust_failed": "短句复算失败，已保留原声判定",
 }
 
 
@@ -161,6 +163,79 @@ def _review(row, reference_codes, embeddings, query):
         row["reason"] += "。" + "。".join(notes) + "。"
 
 
+def _retry_short(row, clip, engine, target, references, reference_codes, checkpoint):
+    """Compare two adjacent playback rates in each direction, never individual maxima."""
+    row.update(raw_score=row["score"], raw_match=row["match"], robust_status="skipped")
+    threshold = row["threshold"]
+    if row["match"]:
+        row["robust_reason"] = "原声已达到阈值"
+        return
+    if len(clip) >= RATE:
+        row["robust_reason"] = "只复算 0.5 秒至不足 1 秒的短句"
+        return
+    if reference_codes:
+        row["robust_reason"] = "参考音有疑点，未复算"
+        return
+    if threshold + REVIEW_MARGIN >= 1:
+        row["robust_reason"] = "当前阈值不允许额外的确认余量"
+        return
+
+    def variant(percent):
+        checkpoint()
+        # Resample the original clip independently at each rate. Never use
+        # neighboring speech or change the waveform, timing or master.
+        signal = engine[1](clip.astype(np.float32), 100, percent)
+        audio = np.rint(signal).clip(-32768, 32767).astype("<i2")
+        checkpoint()
+        row["robust_attempts"] += 1
+        query = _embed(engine, audio)
+        checkpoint()
+        if np.all(np.clip(references @ query, -1, 1) >= threshold):
+            return query
+        return None
+
+    best = threshold + REVIEW_MARGIN
+    selected = []
+    try:
+        for first, second in ((96, 94), (104, 106)):
+            a = variant(first)
+            if a is None:
+                continue
+            b = variant(second)
+            if b is None:
+                continue
+            score = float(np.clip(target @ _unit(a + b), -1, 1))
+            if score > best + 1e-12:
+                best = score
+                selected = [first, second]
+    except InterruptedError:
+        raise
+    except Exception:  # noqa: BLE001 - keep the prior verdict and protect reference data
+        row.update(robust_status="failed", robust_reason=_WARNINGS["robust_failed"])
+        code = "robust_failed"
+    else:
+        if not selected:
+            row.update(robust_status="unchanged", robust_reason="变速复算未满足多参考和分数余量要求，保留原判")
+            return
+        row.update(
+            score=best,
+            match=True,
+            robust_status="adjusted",
+            robust_rates=selected,
+            robust_reason=f"{selected[0]}% 与 {selected[1]}% 两档均通过每条参考音，合并分数与阈值之差大于 0.05",
+        )
+        # These hints refer to the original decision, before speed compensation.
+        row["warnings"] = [
+            "原声比对时，" + note if key in {"disagreement", "borderline"} else note
+            for key, note in zip(row["warning_codes"], row["warnings"], strict=True)
+        ]
+        code = "robust_adjusted"
+    row["review_hint"] = True
+    row["warning_codes"].append(code)
+    row["warnings"].append(_WARNINGS[code])
+    row["reason"] = "。".join(row["warnings"]) + "。"
+
+
 def verify(
     samples: np.ndarray,
     intervals: list[tuple[int, int]],
@@ -170,8 +245,12 @@ def verify(
     cancel: threading.Event,
     progress: Callable[[float, str], None],
     details: bool = False,
+    robust: bool = False,
 ) -> list[dict]:
-    """Return cosine scores. Optional review hints never override a threshold decision."""
+    """Optional short-clip rechecking includes the original scores and review hints."""
+    if type(robust) is not bool:
+        raise ValueError("请明确选择是否开启短句声纹复算")
+    details = details or robust
     if not _pcm(samples):
         raise ValueError("声纹比对需要 32 kHz 单声道 PCM16 母带")
     if type(threshold) not in (int, float) or not -1 <= threshold <= 1:
@@ -202,6 +281,15 @@ def verify(
     if details:
         for row in rows:
             row.update(review_hint=False, warnings=[], warning_codes=[])
+            if robust:
+                row.update(
+                    raw_score=None,
+                    raw_match=None,
+                    robust_status="not_run",
+                    robust_reason="原声无有效分数，未复算",
+                    robust_attempts=0,
+                    robust_rates=[],
+                )
 
     def unavailable(message, status="not_run"):
         checkpoint()
@@ -250,6 +338,8 @@ def verify(
                 row.update(status="ok", score=score, match=match, reason=reason)
                 if details:
                     _review(row, reference_codes, embeddings, embedding)
+                if robust:
+                    _retry_short(row, samples[start:end], engine, target, embeddings, reference_codes, checkpoint)
             except InterruptedError:
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate individual inference failures

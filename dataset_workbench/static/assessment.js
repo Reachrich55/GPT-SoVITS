@@ -30,6 +30,9 @@ click("analyze", async () => {
   stop();
   capabilities = await api("capabilities");
   $("analysisForm").reset();
+  // Keep the previous choice for reanalysis, including pre-T6 projects.
+  const prior = project.segments.find((s) => s.speaker_info)?.speaker_info;
+  if (prior) $("robustVoice").checked = prior.robust_enabled === true;
   $("mandarinVoice").textContent = "普通话合成校准 " + capabilities.speaker.mandarin_threshold.toFixed(2);
   $("defaultVoice").onclick = () => ($("similarity").value = capabilities.speaker.default_threshold);
   $("mandarinVoice").onclick = () => ($("similarity").value = capabilities.speaker.mandarin_threshold);
@@ -62,6 +65,7 @@ $("analysisForm").onsubmit = (event) => {
           project: project.id,
           revision: project.revision,
           threshold: args.threshold,
+          robust: $("robustVoice").checked,
           lengths: files.map((f) => f.size),
         };
         handle = await api("enroll", settings, new Blob(files), enrollment.signal);
@@ -88,6 +92,8 @@ function voiceClass(info) {
 }
 function matchesVoice(info, filter) {
   if (!filter) return true;
+  if (filter === "adjusted")
+    return info?.status === "ok" && info.match && info.raw_match === false && info.robust_status === "adjusted";
   if (filter === "hint") return info?.status === "ok" && info.review_hint === true;
   // Older analyses lack the reference consistency checks.
   if (filter === "steady") return voiceClass(info) === "match" && info.review_hint === false;
@@ -95,8 +101,12 @@ function matchesVoice(info, filter) {
 }
 function metric(kind, info) {
   if (info?.status !== "ok") return info?.status === "failed" ? "失败" : "未运行";
-  if (kind === "speaker")
-    return `${info.match ? "达到阈值" : "低于阈值"} · ${info.score.toFixed(3)} / ${info.threshold.toFixed(2)}${info.review_hint ? " · 需复听" : ""}`;
+  if (kind === "speaker") {
+    const changed = matchesVoice(info, "adjusted");
+    const title = changed ? "复算后达标" : info.match ? "达到阈值" : "低于阈值";
+    const original = changed ? info.raw_score.toFixed(3) + " → " : "";
+    return `${title} · ${original}${info.score.toFixed(3)} / ${info.threshold.toFixed(2)}${info.review_hint ? " · 需复听" : ""}`;
+  }
   if (kind === "overlap")
     return `${(info.duration_samples / rate).toFixed(3)} 秒 · ${(info.ratio * 100).toFixed(2)}%${info.turn_hint ? " · 可能换人" : ""}`;
   return info.anchors.length + " 个原文锚点";
@@ -121,7 +131,11 @@ function detail(kind, info) {
   if (info.status === "ok") {
     if (kind === "forced") body += anchorList(info.anchors.map((a) => [a.piece, a.sample]));
     if (kind === "overlap") body += intervals(info);
-    if (kind === "speaker") body += " · " + info.reference_count + " 条参考音";
+    if (kind === "speaker") {
+      body += " · " + info.reference_count + " 条参考音";
+      if (info.robust_reason) body += "<div>" + esc(info.robust_reason) + "</div>";
+      else if (info.robust_enabled === false) body += "<div>未启用短句声纹复算</div>";
+    }
   }
   return '<div class="muted">' + body + "</div>";
 }
@@ -138,6 +152,8 @@ function analysisResult(kind, result) {
     const stable = done.filter((s) => matchesVoice(s, "steady")).length;
     const hints = done.filter((s) => matchesVoice(s, "hint")).length;
     $("processMessage").textContent += ` 达标且无声纹提示 ${stable} 句，需复听 ${hints} 句。`;
+    const adjusted = done.filter((s) => matchesVoice(s, "adjusted")).length;
+    if (adjusted) $("processMessage").textContent += `其中 ${adjusted} 句复算后达标。`;
   }
   $("previewRows").innerHTML = result.rows
     .map((s, i) => {

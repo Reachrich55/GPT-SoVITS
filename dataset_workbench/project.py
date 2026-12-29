@@ -165,7 +165,9 @@ def _initialize(info, pid, directory, speaker, language, reference_only):
 
 
 def _snapshot(segments):
-    return [{k: v for k, v in seg.items() if k not in ("metrics", "flags", "risk")} for seg in segments]
+    return [
+        {k: v for k, v in seg.items() if k not in ("metrics", "flags", "risk", "intermittent_info")} for seg in segments
+    ]
 
 
 def _bounds(start, end, frames):
@@ -410,6 +412,7 @@ class Project:
         data["segments"].sort(key=lambda s: (s["start"], s["end"], s["id"]))
         # The master is immutable. Reuse the FFT result only for identical sample bounds.
         analyze(data, self.samples, broadband_cache=self._broadband)
+        data["checks"]["intermittent"] = _status_summary({s["intermittent_info"]["status"] for s in data["segments"]})
         self._broadband = {
             (s["start"], s["end"]): self._broadband[(s["start"], s["end"])]
             for s in data["segments"]

@@ -67,6 +67,13 @@ async function playPending() {
     .filter(Boolean)
     .join("\n");
   const issues = s.flags.map((flag) => flag.reason);
+  const noise = s.intermittent_info;
+  if (noise?.intervals?.length) {
+    const offsets = noise.intervals.slice(0, 4).map(([a]) => ((a - s.start) / rate).toFixed(2) + " 秒");
+    issues.push(
+      "距句首 " + offsets.join("、") + (noise.intervals.length > 4 ? " 等处" : "") + "，可返回编辑逐处试听。",
+    );
+  } else if (noise?.status === "not_run" && noise.reason) issues.push(noise.reason);
   const invalid = s.flags.some((f) => ["empty_text", "invalid_field", "invalid_duration"].includes(f.type));
   const end = Math.min(s.end, s.start + rate * 180);
   if (end < s.end) issues.unshift("本句较长，仅播放前 180 秒。请返回编辑检查后续内容。");

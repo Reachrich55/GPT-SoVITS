@@ -45,14 +45,15 @@ ASSETS = {
 
 
 def _demo(root, temp):
-    # Band-limited, amplitude-modulated noise; one silent region and one full-scale sample.
+    # Use a clean test tone for the normal rows. Modulated random noise really
+    # does trigger the intermittent detector, obscuring the two demo defects.
     with tempfile.TemporaryDirectory(dir=temp) as folder:
         source = Path(folder) / "合成样例.wav"
         sub = source.with_suffix(".srt")
         times = np.arange(160000) / 32000
         envelope = (0.6 + 0.3 * np.sin(18 * times)) * np.square(np.sin(9 * times))
-        signal = np.random.default_rng(42).uniform(-12500, 12500, len(times)) * envelope
-        signal = np.convolve(signal, [0.25, 0.5, 0.25], mode="same")
+        phase = 2 * np.pi * (185 * times + 9 * times**2)
+        signal = (8200 * np.sin(phase) + 3100 * np.sin(2 * phase)) * envelope
         signal[76800:108800] = 0
         signal[126000] = 32767
         with wave.open(str(source), "wb") as f:
@@ -109,6 +110,8 @@ class Workspace:
 
     def enroll(self, stream, size, args):
         """One upload transaction. A truncated body cannot leave a partial enrollment."""
+        if type(args.get("robust", False)) is not bool:
+            raise ValueError("请核对短句声纹复算选项")
         lengths = args["lengths"]
         if (
             not isinstance(lengths, list)
@@ -130,6 +133,7 @@ class Workspace:
                         "kind": "speaker",
                         "references": references,
                         "threshold": args["threshold"],
+                        "robust": args.get("robust", False),
                     },
                 )
         finally:

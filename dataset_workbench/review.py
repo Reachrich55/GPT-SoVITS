@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-VERSION = 2
+VERSION = 3
 ALERT = 50
 OCR_MIN = 0.85
 
@@ -16,6 +16,7 @@ WEIGHTS = {
     "clipping": ("signal", 70),
     "broadband": ("signal", 60),
     "weak_noise": ("signal", 50),
+    "intermittent": ("signal", 50),
     "short": ("timing", 35),
     "long": ("timing", 35),
     "edge_silence": ("timing", 15),
@@ -41,7 +42,7 @@ def score(row):
             continue
         group, points = WEIGHTS[kind]
         if kind == "speaker_hint" and not set(flag["value"]).intersection(
-            {"short_clip", "disagreement", "borderline", "reference_conflict"}
+            {"short_clip", "disagreement", "borderline", "reference_conflict", "robust_adjusted"}
         ):
             continue
         if kind == "clipping" and flag["value"] < 4:
@@ -50,7 +51,7 @@ def score(row):
             groups[group] = {"type": kind, "points": points}
     total = min(100, sum(g["points"] for g in groups.values()))
     available = []
-    for key in ("asr", "forced", "speaker", "overlap"):
+    for key in ("asr", "forced", "speaker", "overlap", "intermittent"):
         info = row.get(key + "_info", {})
         if info.get("status") in ("ok", "done") and not (
             key == "asr" and any(f["type"] == "asr_stale" for f in row["flags"])

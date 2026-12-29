@@ -34,7 +34,10 @@ def assess(project, args, cancel, progress, paths, temp):
     old = project.data["segments"]
     intervals = [(s["start"], s["end"]) for s in old]
     if kind == "speaker":
-        params = {"threshold": args["threshold"], "references": len(paths)}
+        robust = args.get("robust", False)
+        if type(robust) is not bool:
+            raise ValueError("请核对短句声纹复算选项")
+        params = {"threshold": args["threshold"], "references": len(paths), "robust": robust}
         clips = _decode(paths, temp, cancel, lambda f, m: progress(f * 0.1, m))
         results = speaker.verify(
             project.samples,
@@ -42,11 +45,13 @@ def assess(project, args, cancel, progress, paths, temp):
             references=clips,
             threshold=params["threshold"],
             details=True,
+            robust=robust,
             cancel=cancel,
             progress=lambda f, m: progress(0.1 + f * 0.9, m),
         )
         for info in results:
             info["reference_count"] = len(paths)
+            info["robust_enabled"] = robust
     elif kind == "overlap":
         params = {}
         results = overlap.detect(project.samples, intervals, cancel=cancel, progress=progress)

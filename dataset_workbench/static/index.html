@@ -123,6 +123,7 @@
               <option value="steady">达标且无声纹提示</option>
               <option value="low">低于阈值</option>
               <option value="hint">声纹需复听</option>
+              <option value="adjusted">短句复算后达标</option>
               <option value="unknown">未判定</option></select
             ><select id="flag" aria-label="筛选异常"></select
             ><input id="search" type="search" aria-label="搜索台词" placeholder="搜索台词" />
@@ -181,6 +182,13 @@
             </div>
           </form>
           <div id="assessmentSummary" hidden></div>
+          <div id="noiseReview" hidden>
+            <div class="flex"><strong>间歇噪声</strong><span id="noiseTotal"></span></div>
+            <div class="flex">
+              <select id="noiseSpan" aria-label="选择间歇噪声疑点"></select>
+              <button id="playNoise" title="在本句内前后各带 250 毫秒试听">试听疑点</button>
+            </div>
+          </div>
           <label class="flex music-review"
             >残余音乐 · 人工听审
             <select id="musicReview">
@@ -402,6 +410,11 @@
             <button type="button" id="defaultVoice">通用初值 0.55</button>
             <button type="button" id="mandarinVoice">普通话合成校准</button>
           </div>
+          <label class="toggle"><input id="robustVoice" type="checkbox" checked />短句声纹复算</label>
+          <p class="muted">
+            原声低于阈值时，对 0.5 秒至不足 1
+            秒的短句做额外比对。耗时会增加，保留原始分数。复算后达标的句子仍需试听确认。
+          </p>
           <p class="muted">
             普通话预设仅在三种合成音色上校准。短句加噪、变速可能造成误排除，请先用已知样例校准。只用有权使用的干净独白，建议每条
             2 至 15 秒。临时副本用后清理，不保存声纹向量。

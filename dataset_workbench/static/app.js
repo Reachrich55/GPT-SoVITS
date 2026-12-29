@@ -30,6 +30,7 @@ const labels = {
   ocr_low: "字幕低置信",
   broadband: "强宽带噪声",
   weak_noise: "持续底噪",
+  intermittent: "间歇噪声",
   speaker_hint: "声纹需复听",
 };
 const esc = (value) =>
@@ -444,6 +445,7 @@ function render() {
   for (const k in states) $(k).classList.toggle("active", s.review === k);
   renderProcessing(s);
   renderAnalysis(s);
+  renderNoise(s);
   renderReview(s);
   pending(false);
   filters();
@@ -580,6 +582,13 @@ function draw() {
   g.fillRect(x(a), 19, x(b) - x(a), h - 19);
   const current = row();
   if (current?.start === a && current.end === b) {
+    for (const [lo, hi] of current.intermittent_info?.intervals || []) {
+      const span = Math.max(1, x(hi) - x(lo));
+      g.fillStyle = "#d7a1ff4d";
+      g.fillRect(x(lo), 19, span, h - 19);
+      g.fillStyle = "#e1b7ff";
+      g.fillRect(x(lo), h - 13, span, 5);
+    }
     for (const [lo, hi] of current.overlap_info?.intervals || []) {
       g.fillStyle = "#f69f453e";
       g.fillRect(x(lo), 19, x(hi) - x(lo), h - 19);
@@ -720,9 +729,12 @@ function stop() {
 }
 async function listen(context) {
   await flush();
-  stop();
   const a = Math.max(row().start - context, 0),
     b = Math.min(row().end + context, total());
+  return playRange(a, b);
+}
+async function playRange(a, b) {
+  stop();
   if (b <= a) throw Error("请先修正本句的起止点");
   const limit = Math.min(a + 180 * rate, b);
   const blob = await call("audio", { start: a, end: limit });
@@ -745,6 +757,40 @@ async function listen(context) {
 click("listen", () => listen(0));
 click("context", () => listen(rate));
 click("stop", stop);
+
+function renderNoise(s) {
+  const info = s.intermittent_info;
+  const spans = info?.intervals || [];
+  $("noiseReview").hidden = !spans.length;
+  if (!spans.length) {
+    if (info?.status === "not_run" && info.reason) {
+      const note = document.createElement("span");
+      note.className = "muted";
+      note.textContent = info.reason;
+      $("issues").append(note);
+    }
+    return;
+  }
+  $("wave").title += "紫色区域表示疑似间歇噪声。";
+  $("noiseTotal").textContent = `${spans.length} 处 · 共 ${(info.duration_samples / rate).toFixed(3)} 秒`;
+  options(
+    "noiseSpan",
+    spans.map(([a, b], i) => [String(i), clock(a) + " – " + clock(b)]),
+  );
+}
+click("playNoise", async () => {
+  const span = row().intermittent_info?.intervals[+$("noiseSpan").value];
+  await flush();
+  const s = row();
+  const index = s.intermittent_info?.intervals.findIndex(([a, b]) => a === span?.[0] && b === span?.[1]) ?? -1;
+  if (index < 0) throw Error("切点已改变，请重新选择噪声区间。");
+  $("noiseSpan").value = String(index);
+  const [a, b] = span;
+  const low = Math.max(s.start, a - rate / 4),
+    high = Math.min(s.end, b + rate / 4);
+  if (low < start || high > end) await setWindow(low, high - low);
+  await playRange(low, high);
+});
 document.addEventListener("keydown", (e) => {
   if (project && !document.querySelector("dialog[open]") && (e.ctrlKey || e.metaKey) && e.key === "s") {
     e.preventDefault();

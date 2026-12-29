@@ -199,6 +199,7 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                 "risk_score",
                 "risk_factors",
                 "feedback",
+                "intermittent_info",
             ]
         )
         for row in project["segments"]:
@@ -226,6 +227,7 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                     row.get("risk", {}).get("score"),
                     json.dumps(row.get("risk", {}).get("factors", []), ensure_ascii=False),
                     json.dumps(row.get("feedback"), ensure_ascii=False),
+                    json.dumps(row.get("intermittent_info", {"status": "not_run"}), ensure_ascii=False),
                 ]
             )
 
@@ -256,6 +258,7 @@ def _write_reports(project: dict, plan: dict, stage: Path) -> None:
                     "speaker_info",
                     "overlap_info",
                     "music_info",
+                    "intermittent_info",
                     "ocr_confidence",
                     "risk",
                     "feedback",

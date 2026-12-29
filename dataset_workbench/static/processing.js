@@ -107,6 +107,11 @@ function renderProcessing(s) {
   ).length;
   const details = [
     "规则质检已运行",
+    c.intermittent === "done"
+      ? "已查间歇噪声"
+      : c.intermittent === "partial"
+        ? "部分句子已查间歇噪声"
+        : "间歇噪声未检查",
     c.separation === "done" ? "已分离人声" : "未分离人声",
     c.dereverb === "done" ? "已去混响" : "未去混响",
     c.denoise === "done" ? "已深度降噪" : "未深度降噪",

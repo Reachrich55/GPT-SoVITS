@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from . import review
+from . import intermittent, review
 from .broadband import strong_broadband, weak_noise
 from .export import RATE, field_errors
 
@@ -18,11 +18,13 @@ DEFAULT_THRESHOLDS = {
 _SAMPLES_PER_MS = RATE // 1000
 
 
-def _flag(segment, kind, reason, value, threshold, interval=None):
+def _flag(segment, kind, reason, value, threshold, interval=None, *, intervals=None):
     start, end = interval or (segment["start"], segment["end"])
-    segment["flags"].append(
-        {"type": kind, "reason": reason, "value": value, "threshold": threshold, "start": start, "end": end}
-    )
+    flag = {"type": kind, "reason": reason, "value": value, "threshold": threshold, "start": start, "end": end}
+    if intervals:
+        # One sentence-level warning. The outer bounds only enclose the disjoint hits.
+        flag.update(scope="intervals", intervals=intervals, start=intervals[0][0], end=intervals[-1][1])
+    segment["flags"].append(flag)
 
 
 def _check_audio(segment, samples, limits, broadband_cache):
@@ -50,6 +52,7 @@ def _check_audio(segment, samples, limits, broadband_cache):
     db = 10 * math.log10(energy / ((end - start) * 32768**2)) if peak else None
     segment["metrics"] = {"rms_dbfs": db, "peak": peak, "clipped_samples": clipped}
     if not peak:
+        segment["intermittent_info"] = {"status": "not_run", "reason": "静音段跳过间歇噪声检测", "intervals": []}
         _flag(segment, "silence", f"全段静音，{end - start} 个采样点均为 0", 0, 0)
         return
     low = limits["low_dbfs"]
@@ -61,18 +64,42 @@ def _check_audio(segment, samples, limits, broadband_cache):
     if (start, end) not in broadband_cache:
         audio = samples[start:end]
         strong = strong_broadband(audio)
-        broadband_cache[start, end] = (strong, None if strong else weak_noise(audio))
-    strong, hint = broadband_cache[start, end]
+        broadband_cache[start, end] = (strong, None if strong else weak_noise(audio), _noise_spans(audio, start))
+    strong, hint, noise = broadband_cache[start, end]
     if strong:
         _flag(segment, "broadband", "疑似强宽带噪声，至少一半有效抽样窗呈宽频平坦谱，请试听核对", True, "≥50%")
     elif hint:
         segment["metrics"]["noise_floor_dbfs"] = hint["floor_dbfs"]
         _flag(segment, "weak_noise", hint["reason"], hint["value"], hint["threshold"])
+    segment["intermittent_info"] = noise
+    if noise["intervals"]:
+        _flag(
+            segment, "intermittent", noise["reason"], noise["value"], noise["threshold"], intervals=noise["intervals"]
+        )
     limit = limits["edge_silence_ms"]
     for label, a, b in (("句首", start, first), ("句尾", last, end)):
         ms = (b - a) / _SAMPLES_PER_MS
         if ms >= limit:
             _flag(segment, "edge_silence", f"{label}连续静音 {ms:g} ms，阈值 {limit:g} ms", ms, limit, (a, b))
+
+
+def _noise_spans(audio, start):
+    """Convert the detector's relative ranges to half-open master sample positions once."""
+    if not intermittent.MIN_SAMPLES <= len(audio) <= intermittent.MAX_SAMPLES:
+        reason = "片段过短" if len(audio) < intermittent.MIN_SAMPLES else "请先分段"
+        return {"status": "not_run", "reason": "间歇噪声未检查，" + reason, "intervals": []}
+    result = intermittent.detect(audio)
+    if not result:
+        return {"status": "ok", "intervals": [], "duration_samples": 0}
+    spans = [[start + a, start + b] for a, b in result["intervals"]]
+    return {
+        "status": "ok",
+        "intervals": spans,
+        "duration_samples": sum(b - a for a, b in spans),
+        "reason": result["reason"],
+        "value": result["value"],
+        "threshold": result["threshold"],
+    }
 
 
 def _check_overlaps(segments):
@@ -125,6 +152,7 @@ def analyze(project: dict, samples: np.ndarray, *, broadband_cache=None) -> None
     for segment in project["segments"]:
         segment["flags"] = []
         segment["metrics"] = {}
+        segment["intermittent_info"] = {"status": "not_run", "reason": "切点无效，未检查间歇噪声", "intervals": []}
         start, end = segment["start"], segment["end"]
         text = segment.get("text")
         confidence = segment.get("ocr_confidence")

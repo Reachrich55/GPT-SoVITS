@@ -97,7 +97,7 @@ function renderReview(s) {
   if (s.ocr_confidence != null) $("original").textContent += " · OCR " + (100 * s.ocr_confidence).toFixed(1) + "%";
   $("riskTitle").textContent = `综合风险 ${risk.score} / 100 · ${risk.alert ? "优先复核" : "常规复核"}`;
   $("riskTitle").classList.toggle("urgent", risk.alert);
-  const engines = { asr: "识别", forced: "对齐", speaker: "声纹", overlap: "串音" };
+  const engines = { asr: "识别", forced: "对齐", speaker: "声纹", overlap: "串音", intermittent: "间歇噪声" };
   const missing = Object.keys(engines)
     .filter((k) => !risk.available.includes(k))
     .map((k) => engines[k]);
